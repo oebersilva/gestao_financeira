@@ -542,7 +542,17 @@ export function computeDashboardMetrics(
   );
 
   const monthsCount = Math.max(1, listMonthsInRange(range).length);
-  const avgMonthlyEssentialExpenses = roundMoney(divMoney(summary.essentialExpenses, monthsCount));
+  // Conta apenas os meses com despesas pagas dentro do período para não diluir 1 mês de uso em 12 meses
+  const activeExpenseMonths = new Set<string>();
+  for (const tx of data.transactions) {
+    if (tx.status !== 'paid' || tx.type !== 'expense') continue;
+    if (!isInRange(tx.date, range)) continue;
+    activeExpenseMonths.add(monthOfDate(tx.date));
+  }
+  const expenseDivisor = Math.max(1, activeExpenseMonths.size);
+  const avgMonthlyEssentialExpenses = roundMoney(
+    divMoney(summary.essentialExpenses, expenseDivisor),
+  );
   const referenceMonth = monthOfDate(range.endDate);
   const sustainablePassiveIncome = computeSustainablePassiveIncome(
     data.transactions,

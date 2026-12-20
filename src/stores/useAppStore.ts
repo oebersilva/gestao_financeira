@@ -34,6 +34,7 @@ import {
   getCurrentIsoDate,
   getCurrentMonth,
   resolvePeriodRange,
+  roundMoney,
   type Hp12cTvmTransfer,
 } from '@/engine';
 import { createId } from '@/utils/id';
@@ -41,6 +42,7 @@ import { createId } from '@/utils/id';
 const STORAGE_MODE_KEY = 'pfi_workspace_mode';
 const STORAGE_THEME_KEY = 'pfi_theme_mode';
 const STORAGE_LAST_SYNC_PREFIX = 'pfi_last_sync_';
+export const STORAGE_MONTHLY_RESERVE_GOAL_KEY = 'pfi_monthly_reserve_goal';
 
 let authListenerRegistered = false;
 
@@ -95,6 +97,8 @@ export interface ToastMessage {
 interface QuickTxModalState {
   open: boolean;
   defaultType?: Transaction['type'];
+  defaultDestinationAccountId?: string;
+  defaultDescription?: string;
   editingTx?: Transaction | null;
 }
 
@@ -136,7 +140,12 @@ interface AppStoreState {
   setPeriodPreset: (preset: PeriodPreset) => void;
   setReferenceMonth: (month: string) => void;
   setCustomRange: (range: DateRange) => void;
-  openQuickTxModal: (opts?: { defaultType?: Transaction['type']; editingTx?: Transaction | null }) => void;
+  openQuickTxModal: (opts?: {
+    defaultType?: Transaction['type'];
+    defaultDestinationAccountId?: string;
+    defaultDescription?: string;
+    editingTx?: Transaction | null;
+  }) => void;
   closeQuickTxModal: () => void;
   pushToast: (type: ToastMessage['type'], message: string) => void;
   dismissToast: (id: string) => void;
@@ -191,10 +200,15 @@ interface AppStoreState {
   clearHp12cTransfer: () => void;
   completeQuickOnboarding: (params: {
     displayName: string;
+    currentAge?: number;
+    targetIndependenceAge?: number;
     operationalBalance: number;
     emergencyReserveBalance: number;
     monthlyNetIncome: number;
+    incomeAlreadyReceivedThisMonth?: boolean;
+    knowsEssentialExpenses?: boolean;
     monthlyEssentialExpenses: number;
+    monthlyReserveGoal?: number;
     emergencyReserveMonths: 3 | 6 | 12;
     desiredRetirementMonthlyIncome: number;
   }) => Promise<void>;
@@ -223,14 +237,15 @@ const emptyData: WorkspaceData = {
 };
 
 const initialMonth = getCurrentMonth();
+const initialMode = readInitialMode();
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   initialized: false,
   loading: true,
   error: null,
-  workspaceMode: readInitialMode(),
+  workspaceMode: initialMode,
   theme: readInitialTheme(),
-  periodPreset: 'year',
+  periodPreset: initialMode === 'demo' ? 'year' : 'month',
   referenceMonth: initialMonth,
   customRange: resolvePeriodRange('month', initialMonth),
   data: emptyData,
@@ -454,7 +469,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const repo = getFinanceRepository(mode);
       await repo.initialize();
       const data = await repo.loadAll();
-      set({ data, loading: false });
+      set({
+        data,
+        loading: false,
+        periodPreset: mode === 'demo' ? 'year' : 'month',
+      });
       get().pushToast(
         'info',
         mode === 'demo'
@@ -496,12 +515,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       quickTxModal: {
         open: true,
         defaultType: opts?.defaultType ?? 'expense',
+        defaultDestinationAccountId: opts?.defaultDestinationAccountId,
+        defaultDescription: opts?.defaultDescription,
         editingTx: opts?.editingTx ?? null,
       },
     }),
 
   closeQuickTxModal: () =>
-    set({ quickTxModal: { open: false, defaultType: 'expense', editingTx: null } }),
+    set({
+      quickTxModal: {
+        open: false,
+        defaultType: 'expense',
+        defaultDestinationAccountId: undefined,
+        defaultDescription: undefined,
+        editingTx: null,
+      },
+    }),
 
   updateSettings: async (patch) => {
     const repo = getFinanceRepository(get().workspaceMode);
@@ -783,14 +812,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const repo = getFinanceRepository(get().workspaceMode);
     const now = new Date().toISOString();
     const today = getCurrentIsoDate();
+    const currentMonth = getCurrentMonth();
     const checkingId = createId('acc');
+    const incomeRecId = createId('rec');
+
+    const alreadyReceived = params.incomeAlreadyReceivedThisMonth ?? true;
+    const knowsEssential =
+      params.knowsEssentialExpenses ?? params.monthlyEssentialExpenses > 0;
+    const monthlyIncome = Math.max(0, roundMoney(params.monthlyNetIncome));
+    const currentOpBalance = roundMoney(params.operationalBalance);
+
+    // Se a renda do mês já entrou na conta, desconta do initialBalance para que o
+    // Saldo Disponível exibido continue exatamente igual ao informado (inclusive negativo!).
+    const checkingInitialBalance =
+      monthlyIncome > 0 && alreadyReceived
+        ? roundMoney(currentOpBalance - monthlyIncome)
+        : currentOpBalance;
 
     await repo.upsertAccount({
       id: checkingId,
       name: 'Conta do Dia a Dia',
       type: 'checking',
       purpose: 'operational',
-      initialBalance: params.operationalBalance,
+      initialBalance: checkingInitialBalance,
       color: '#3B82F6',
       archived: false,
       createdAt: now,
@@ -799,13 +843,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     await repo.upsertAccount({
       id: createId('acc'),
-      name: 'Reserva de Emergência',
+      name: 'Reserva de Emergência (Poupança)',
       type: 'savings',
       purpose: 'emergency_reserve',
-      initialBalance: params.emergencyReserveBalance,
+      initialBalance: Math.max(0, roundMoney(params.emergencyReserveBalance)),
       color: '#06B6D4',
       archived: false,
-      notes: 'Separada do dinheiro de longo prazo.',
+      notes: 'Separada do dinheiro de longo prazo. Pode começar na Poupança!',
       createdAt: now,
       updatedAt: now,
     });
@@ -823,12 +867,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       updatedAt: now,
     });
 
-    if (params.monthlyNetIncome > 0) {
+    if (monthlyIncome > 0) {
       await repo.upsertRecurrence({
-        id: createId('rec'),
+        id: incomeRecId,
         description: 'Renda mensal principal',
         type: 'income',
-        amount: params.monthlyNetIncome,
+        amount: monthlyIncome,
         frequency: 'monthly',
         dayOfMonth: 5,
         accountId: checkingId,
@@ -838,14 +882,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         createdAt: now,
         updatedAt: now,
       });
+
+      // Lança imediatamente no mês atual para já aparecer no Dashboard
+      await repo.upsertTransaction({
+        id: createId('tx'),
+        description: 'Renda mensal principal',
+        type: 'income',
+        status: alreadyReceived ? 'paid' : 'pending',
+        amount: monthlyIncome,
+        date: today,
+        dueDate: alreadyReceived ? undefined : today,
+        paidAt: alreadyReceived ? today : undefined,
+        accountId: checkingId,
+        categoryId: 'cat-inc-salary',
+        recurrenceId: incomeRecId,
+        competenceMonth: currentMonth,
+        notes: 'Criado automaticamente pelo guia rápido.',
+        createdAt: now,
+        updatedAt: now,
+      });
     }
 
-    if (params.monthlyEssentialExpenses > 0) {
+    if (knowsEssential && params.monthlyEssentialExpenses > 0) {
       await repo.upsertRecurrence({
         id: createId('rec'),
         description: 'Despesas essenciais estimadas',
         type: 'expense',
-        amount: params.monthlyEssentialExpenses,
+        amount: roundMoney(params.monthlyEssentialExpenses),
         frequency: 'monthly',
         dayOfMonth: 10,
         accountId: checkingId,
@@ -857,14 +920,50 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
     }
 
+    const monthlyReserveGoal = Math.max(0, roundMoney(params.monthlyReserveGoal ?? 0));
+    if (monthlyReserveGoal > 0) {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(STORAGE_MONTHLY_RESERVE_GOAL_KEY, String(monthlyReserveGoal));
+      }
+      const starterTarget =
+        knowsEssential && params.monthlyEssentialExpenses > 0
+          ? roundMoney(params.monthlyEssentialExpenses * params.emergencyReserveMonths)
+          : Math.max(1000, roundMoney(monthlyReserveGoal * 6));
+      await repo.upsertMilestone({
+        id: 'ms-starter-reserve',
+        title: 'Primeira Reserva (Poupança / Liquidez)',
+        type: 'emergency_reserve',
+        targetAmount: starterTarget,
+        purpose: 'emergency_reserve',
+        isSystem: false,
+        notes: `Aporte mensal planejado: R$ ${monthlyReserveGoal.toFixed(2).replace('.', ',')}`,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    const currentAge =
+      params.currentAge !== undefined && Number.isFinite(params.currentAge)
+        ? Math.min(100, Math.max(14, Math.round(params.currentAge)))
+        : undefined;
+    const minTargetAge = Math.max(18, (currentAge ?? 32) + 1);
+    const targetIndependenceAge =
+      params.targetIndependenceAge !== undefined && Number.isFinite(params.targetIndependenceAge)
+        ? Math.min(110, Math.max(minTargetAge, Math.round(params.targetIndependenceAge)))
+        : undefined;
+
     await repo.updateSettings({
       displayName: params.displayName || 'Usuário',
+      ...(currentAge !== undefined ? { currentAge } : {}),
+      ...(targetIndependenceAge !== undefined ? { targetIndependenceAge } : {}),
       emergencyReserveMonths: params.emergencyReserveMonths,
       desiredRetirementMonthlyIncome: params.desiredRetirementMonthlyIncome,
     });
 
+    await repo.syncCurrentMonthSnapshot(currentMonth);
     await get().refreshData();
-    get().pushToast('success', 'Pronto! Seu espaço financeiro foi configurado em menos de 1 minuto.');
+    set({ periodPreset: 'month', referenceMonth: currentMonth });
+    get().pushToast('success', 'Pronto! Seu painel foi atualizado com seus dados.');
   },
 
   saveMonthlySnapshot: async (snapshot) => {

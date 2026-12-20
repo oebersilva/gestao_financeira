@@ -32,6 +32,9 @@ describe('engine/money', () => {
     expect(parseBRLInput('1234,5')).toBe(1234.5);
     expect(parseBRLInput('1234.56')).toBe(1234.56);
     expect(parseBRLInput('-500,25')).toBe(-500.25);
+    expect(parseBRLInput('-850,50')).toBe(-850.5);
+    expect(parseBRLInput('-1.200,00')).toBe(-1200);
+    expect(parseBRLInput('-R$ 500')).toBe(-500);
     expect(parseBRLInput('1.000.000,99')).toBe(1000000.99);
     expect(parseBRLInput('')).toBeNull();
     expect(parseBRLInput('abc')).toBeNull();

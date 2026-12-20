@@ -283,4 +283,65 @@ describe('engine/accounting', () => {
     const drafts2 = computeRecurrenceDrafts(recurrences, persisted, '2026-02');
     expect(drafts2).toHaveLength(0);
   });
+
+  it('reflete saldo operacional negativo corretamente no Saldo Disponível e Patrimônio Líquido', () => {
+    const data = makeBaseData({
+      accounts: [
+        {
+          id: 'acc-op',
+          name: 'Conta Corrente',
+          type: 'checking',
+          purpose: 'operational',
+          initialBalance: -850,
+          color: '#3B82F6',
+          archived: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'acc-res',
+          name: 'Reserva Poupança',
+          type: 'savings',
+          purpose: 'emergency_reserve',
+          initialBalance: 500,
+          color: '#06B6D4',
+          archived: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+    });
+    const metrics = computeDashboardMetrics(data, {
+      startDate: '2026-12-01',
+      endDate: '2026-12-31',
+    });
+    expect(metrics.availableBalance).toBe(-850);
+    expect(metrics.emergencyReserveTotal).toBe(500);
+    expect(metrics.netWorth).toBe(-350);
+  });
+
+  it('não dilui 1 mês de despesas essenciais em 12 meses quando o filtro é anual', () => {
+    const data = makeBaseData({
+      transactions: [
+        {
+          id: 'tx-ess-1',
+          description: 'Aluguel',
+          type: 'expense',
+          status: 'paid',
+          amount: 2000,
+          date: '2026-12-05',
+          accountId: 'acc-op',
+          categoryId: 'cat-exp-housing',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+    });
+    const metrics = computeDashboardMetrics(data, {
+      startDate: '2026-01-01',
+      endDate: '2026-12-31',
+    });
+    // Com apenas 1 mês de gastos dentro do ano, a meta de reserva (6m) deve ser 6 * 2000 = 12000 (não 1000!)
+    expect(metrics.emergencyReserveTarget).toBe(12000);
+  });
 });

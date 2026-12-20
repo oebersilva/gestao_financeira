@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ACCOUNT_PURPOSE_LABELS,
   ACCOUNT_TYPE_LABELS,
 } from '@/domain/defaults';
 import { accountInputSchema } from '@/domain/schemas';
 import type { Account, AccountPurpose, AccountType } from '@/domain/types';
+import { computeAccountBalance, formatBRL, roundMoney } from '@/engine';
 import { useAppStore } from '@/stores/useAppStore';
 import { createId } from '@/utils/id';
 import { Modal } from '@/components/ui/Modal';
@@ -20,6 +21,19 @@ interface AccountFormModalProps {
 
 export function AccountFormModal({ open, onClose, editingAccount }: AccountFormModalProps) {
   const saveAccount = useAppStore((s) => s.saveAccount);
+  const transactions = useAppStore((s) => s.data.transactions);
+  const investmentMovements = useAppStore((s) => s.data.investmentMovements);
+
+  const txDelta = useMemo(() => {
+    if (!editingAccount) return 0;
+    const currentReal = computeAccountBalance(
+      editingAccount,
+      transactions,
+      undefined,
+      investmentMovements,
+    );
+    return roundMoney(currentReal - editingAccount.initialBalance);
+  }, [editingAccount, transactions, investmentMovements]);
 
   const [name, setName] = useState('');
   const [institution, setInstitution] = useState('');
@@ -40,7 +54,9 @@ export function AccountFormModal({ open, onClose, editingAccount }: AccountFormM
       setInstitution(editingAccount.institution ?? '');
       setType(editingAccount.type);
       setPurpose(editingAccount.purpose);
-      setInitialBalance(editingAccount.initialBalance);
+      setInitialBalance(
+        computeAccountBalance(editingAccount, transactions, undefined, investmentMovements),
+      );
       setColor(editingAccount.color);
       setArchived(editingAccount.archived);
       setNotes(editingAccount.notes ?? '');
@@ -60,12 +76,16 @@ export function AccountFormModal({ open, onClose, editingAccount }: AccountFormM
     e.preventDefault();
     setError(null);
 
+    const resolvedInitialBalance = editingAccount
+      ? roundMoney(initialBalance - txDelta)
+      : initialBalance;
+
     const parsed = accountInputSchema.safeParse({
       name,
       institution: institution || undefined,
       type,
       purpose,
-      initialBalance,
+      initialBalance: resolvedInitialBalance,
       color,
       archived,
       notes: notes || undefined,
@@ -190,9 +210,16 @@ export function AccountFormModal({ open, onClose, editingAccount }: AccountFormM
 
           <div>
             <label className="block text-[12px] font-medium text-app-text-muted mb-1">
-              Saldo inicial
+              {editingAccount ? 'Saldo atual da conta hoje' : 'Saldo inicial'}
             </label>
             <CurrencyInput value={initialBalance} onChange={setInitialBalance} allowNegative />
+            <p className="mt-1 text-[11px] text-app-text-subtle">
+              {initialBalance < 0
+                ? `Saldo negativo (${formatBRL(initialBalance)}) — toque no botão − / + para alternar.`
+                : editingAccount
+                  ? 'Ao ajustar o saldo de hoje, o app recalcula a diferença automaticamente sem apagar seus lançamentos.'
+                  : 'Toque no botão + / − se a conta estiver no vermelho (cheque especial).'}
+            </p>
           </div>
         </div>
 

@@ -41,7 +41,7 @@ import {
   simulateEarlyPayoff,
   simulateExtraordinaryAmortization,
 } from '@/engine';
-import { useAppStore } from '@/stores/useAppStore';
+import { STORAGE_MONTHLY_RESERVE_GOAL_KEY, useAppStore } from '@/stores/useAppStore';
 import { cn } from '@/utils/id';
 import { Card, CardHeader } from '@/components/ui/Card';
 import { KpiCard } from '@/components/ui/KpiCard';
@@ -67,6 +67,7 @@ export function DebtsPage() {
   const payDebtInstallment = useAppStore((s) => s.payDebtInstallment);
   const applyExtraordinaryAmortization = useAppStore((s) => s.applyExtraordinaryAmortization);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const openQuickTxModal = useAppStore((s) => s.openQuickTxModal);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingDebt, setEditingDebt] = useState<Debt | null>(null);
@@ -98,10 +99,19 @@ export function DebtsPage() {
       : data.monthlySnapshots[data.monthlySnapshots.length - 1]?.essentialExpenses ?? 0;
 
   const [reserveEssentialOverride, setReserveEssentialOverride] = useState<number | null>(null);
-  const [reserveContribution, setReserveContribution] = useState(
-    Math.max(0, monthMetrics.monthlyInvestmentCapacity),
+  const [reserveContribution, setReserveContribution] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const saved = Number(window.localStorage.getItem(STORAGE_MONTHLY_RESERVE_GOAL_KEY) ?? '');
+      if (Number.isFinite(saved) && saved > 0) return saved;
+    }
+    return Math.max(0, monthMetrics.monthlyInvestmentCapacity);
+  });
+  const [reserveYieldPct, setReserveYieldPct] = useState(6.2);
+
+  const reserveAccount = useMemo(
+    () => data.accounts.find((a) => !a.archived && a.purpose === 'emergency_reserve'),
+    [data.accounts],
   );
-  const [reserveYieldPct, setReserveYieldPct] = useState(9.0);
 
   const switchTab = (tab: DebtTabId) => {
     setActiveTab(tab);
@@ -781,12 +791,33 @@ export function DebtsPage() {
       {/* TAB 4: RESERVA DE EMERGÊNCIA */}
       {activeTab === 'reserve' && (
         <div className="space-y-4">
-          <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/8 px-4 py-3 text-[12.5px] text-cyan-800 dark:text-cyan-200 flex items-start gap-2.5">
-            <ShieldCheck className="h-5 w-5 shrink-0 text-cyan-500 mt-0.5" />
-            <span>
-              <strong>Separação garantida:</strong> este cálculo considera apenas o dinheiro marcado como <strong>Reserva de Emergência</strong> ({formatBRL(buckets.emergencyReserveTotal)}). Seus investimentos de aposentadoria ({formatBRL(buckets.retirementInvestedTotal)}) e outros objetivos ({formatBRL(buckets.goalInvestedTotal)}) permanecem separados.
-            </span>
+          <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/8 px-4 py-3 text-[12.5px] text-cyan-800 dark:text-cyan-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="h-5 w-5 shrink-0 text-cyan-500 mt-0.5" />
+              <span>
+                <strong>Separação garantida:</strong> este cálculo considera apenas o dinheiro marcado como <strong>Reserva de Emergência</strong> ({formatBRL(buckets.emergencyReserveTotal)}). Seus investimentos de aposentadoria ({formatBRL(buckets.retirementInvestedTotal)}) e outros objetivos ({formatBRL(buckets.goalInvestedTotal)}) permanecem separados.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                openQuickTxModal({
+                  defaultType: 'transfer',
+                  defaultDestinationAccountId: reserveAccount?.id,
+                  defaultDescription: 'Aporte na Reserva de Emergência',
+                })
+              }
+              className="shrink-0 rounded-xl bg-cyan-600 hover:bg-cyan-500 px-3.5 py-2 text-[12px] font-semibold text-white transition-colors"
+            >
+              Guardar na Reserva (Poupança) agora
+            </button>
           </div>
+
+          {defaultEssential === 0 && reserveEssentialOverride === null && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-800 dark:text-amber-200">
+              <strong>Ainda não sabe seu custo fixo? Tudo bem!</strong> Conforme você registrar seus gastos essenciais em <strong>Movimentações</strong>, a meta de 3/6/12 meses é calculada automaticamente. Enquanto isso, você já pode simular um valor abaixo e começar guardando qualquer quantia (nem que seja na Poupança).
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             <KpiCard
@@ -896,12 +927,33 @@ export function DebtsPage() {
                 </label>
                 <input
                   type="number"
-                  step="0.5"
+                  step="0.1"
                   min={0}
                   value={reserveYieldPct}
                   onChange={(e) => setReserveYieldPct(Number(e.target.value))}
                   className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
                 />
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {[
+                    { label: 'Poupança (~6,2%)', rate: 6.2 },
+                    { label: 'Selic / CDB (~10%)', rate: 10 },
+                    { label: '0%', rate: 0 },
+                  ].map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => setReserveYieldPct(chip.rate)}
+                      className={cn(
+                        'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                        Math.abs(reserveYieldPct - chip.rate) < 0.05
+                          ? 'border-cyan-500 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                          : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
+                      )}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </Card>

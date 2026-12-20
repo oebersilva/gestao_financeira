@@ -39,10 +39,12 @@ import {
   buildExpenseDistribution,
   buildHistoricalSeries,
   computeDashboardMetrics,
+  computeRecurrenceDrafts,
   formatBRL,
   formatCompactBRL,
   formatPercent,
   generateFinancialAlerts,
+  getCurrentMonth,
   resolvePeriodRange,
 } from '@/engine';
 import { useAppStore } from '@/stores/useAppStore';
@@ -103,6 +105,7 @@ export function DashboardPage() {
   const setPeriodPreset = useAppStore((s) => s.setPeriodPreset);
   const setCustomRange = useAppStore((s) => s.setCustomRange);
   const openQuickTxModal = useAppStore((s) => s.openQuickTxModal);
+  const generateMonthRecurrences = useAppStore((s) => s.generateMonthRecurrences);
   const theme = useAppStore((s) => s.theme);
 
   const range = useMemo(
@@ -123,16 +126,49 @@ export function DashboardPage() {
     data.transactions.length > 0 ||
     data.monthlySnapshots.length > 0;
 
+  const currentMonth = getCurrentMonth();
+  const pendingRecurrenceCount = useMemo(
+    () => computeRecurrenceDrafts(data.recurrences, data.transactions, currentMonth).length,
+    [data.recurrences, data.transactions, currentMonth],
+  );
+  const reserveAccount = useMemo(
+    () => data.accounts.find((a) => !a.archived && a.purpose === 'emergency_reserve'),
+    [data.accounts],
+  );
+  const hasAnyExpense = useMemo(
+    () => data.transactions.some((t) => t.type === 'expense' && t.status !== 'cancelled'),
+    [data.transactions],
+  );
+
   // Jornada prática: indica 1 próximo passo claro em linguagem simples
   const nextStep = useMemo(() => {
     if (!hasAnyData) {
       return {
         title: 'Configure seu ponto de partida em 1 minuto',
         description:
-          'Informe apenas seu saldo atual, sua renda e contas básicas. Nós organizamos tudo automaticamente para você.',
+          'Informe apenas seu saldo atual (mesmo negativo), sua idade, renda e meta de reserva. Nós organizamos tudo automaticamente para você.',
         cta: 'Começar configuração rápida',
         onClick: () => setOnboardingOpen(true),
         tone: 'emerald' as const,
+      };
+    }
+    if (metrics.availableBalance < 0 && !hasAnyExpense) {
+      return {
+        title: 'Vamos sair do vermelho passo a passo',
+        description: `Sua conta está em ${formatBRL(metrics.availableBalance)}. Sem julgamento: comece anotando seus gastos do mês para enxergar para onde o dinheiro está indo.`,
+        cta: 'Registrar primeiro gasto',
+        onClick: () => openQuickTxModal({ defaultType: 'expense' }),
+        tone: 'amber' as const,
+      };
+    }
+    if (!hasAnyExpense) {
+      return {
+        title: 'Anote seus gastos para descobrir seu custo fixo',
+        description:
+          'Você ainda não registrou despesas. Anotando cada gasto do dia a dia, o app calcula sozinho quanto você precisa por mês e qual deve ser sua Reserva.',
+        cta: 'Registrar primeiro gasto',
+        onClick: () => openQuickTxModal({ defaultType: 'expense' }),
+        tone: 'cyan' as const,
       };
     }
     if (metrics.emergencyReserveTarget > 0 && metrics.emergencyReserveProgressPct < 100) {
@@ -156,11 +192,24 @@ export function DashboardPage() {
     return {
       title: 'Continue construindo patrimônio e renda passiva',
       description: `Sua capacidade atual é de ${formatBRL(metrics.monthlyInvestmentCapacity)} no período. Mantenha constância nos aportes para avançar na liberdade financeira.`,
-      cta: 'Registrar movimentação',
-      onClick: () => openQuickTxModal({ defaultType: 'transfer' }),
+      cta: 'Guardar na Reserva',
+      onClick: () =>
+        openQuickTxModal({
+          defaultType: 'transfer',
+          defaultDestinationAccountId: reserveAccount?.id,
+          defaultDescription: 'Aporte na Reserva de Emergência',
+        }),
       tone: 'emerald' as const,
     };
-  }, [hasAnyData, metrics, data.settings.emergencyReserveMonths, navigate, openQuickTxModal]);
+  }, [
+    hasAnyData,
+    hasAnyExpense,
+    metrics,
+    data.settings.emergencyReserveMonths,
+    navigate,
+    openQuickTxModal,
+    reserveAccount?.id,
+  ]);
 
   const axisColor = theme === 'dark' ? '#94a3b8' : '#475569';
   const gridColor = theme === 'dark' ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
@@ -242,6 +291,69 @@ export function DashboardPage() {
             </>
           }
         />
+      )}
+
+      {/* Barra de Ações Rápidas (quando já existe conta configurada) */}
+      {hasAnyData && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <button
+            type="button"
+            onClick={() => openQuickTxModal({ defaultType: 'expense' })}
+            className="flex items-center justify-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-[12.5px] font-semibold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 transition-colors"
+          >
+            <ArrowUpRight className="h-4 w-4 shrink-0" />
+            <span>Registrar Gasto</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openQuickTxModal({ defaultType: 'income' })}
+            className="flex items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-[12.5px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+          >
+            <ArrowDownLeft className="h-4 w-4 shrink-0" />
+            <span>Registrar Receita</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              openQuickTxModal({
+                defaultType: 'transfer',
+                defaultDestinationAccountId: reserveAccount?.id,
+                defaultDescription: 'Aporte na Reserva de Emergência',
+              })
+            }
+            className="flex items-center justify-center gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3.5 py-2.5 text-[12.5px] font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 transition-colors"
+          >
+            <PiggyBank className="h-4 w-4 shrink-0" />
+            <span>Guardar na Reserva</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/movimentacoes?tab=accounts')}
+            className="flex items-center justify-center gap-2 rounded-xl border border-app-border bg-app-surface px-3.5 py-2.5 text-[12.5px] font-semibold text-app-text hover:bg-app-surface-hover transition-colors"
+          >
+            <Wallet className="h-4 w-4 shrink-0 text-sky-500" />
+            <span>Ajustar Saldos</span>
+          </button>
+        </div>
+      )}
+
+      {/* Aviso amigável se houver renda/despesa fixa ainda não lançada no mês atual */}
+      {hasAnyData && pendingRecurrenceCount > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-800 dark:text-amber-200">
+          <div className="flex items-center gap-2">
+            <CalendarClock className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              Você tem <strong>{pendingRecurrenceCount} lançamento(s) fixo(s)</strong> (como sua renda mensal) pendente(s) de aparecer neste mês ({currentMonth}).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void generateMonthRecurrences(currentMonth)}
+            className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-[12px] font-semibold text-slate-950 hover:bg-amber-400 transition-colors"
+          >
+            Lançar agora no mês atual
+          </button>
+        </div>
       )}
 
       {/* Card "Seu Próximo Passo" (Clareza prática para qualquer usuário) */}

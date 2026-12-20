@@ -29,6 +29,8 @@ interface TransactionFormModalProps {
   defaultType?: TransactionType;
   defaultCardId?: string;
   defaultInvoiceMonth?: string;
+  defaultDestinationAccountId?: string;
+  defaultDescription?: string;
   editingTx?: Transaction | null;
 }
 
@@ -38,6 +40,8 @@ export function TransactionFormModal({
   defaultType = 'expense',
   defaultCardId,
   defaultInvoiceMonth,
+  defaultDestinationAccountId,
+  defaultDescription,
   editingTx,
 }: TransactionFormModalProps) {
   const rawAccounts = useAppStore((s) => s.data.accounts);
@@ -108,7 +112,7 @@ export function TransactionFormModal({
       );
     } else {
       setType(defaultType);
-      setDescription('');
+      setDescription(defaultDescription ?? '');
       setStatus('paid');
       setAmount(0);
       setUseGrossBreakdown(false);
@@ -117,8 +121,15 @@ export function TransactionFormModal({
       setProvisionAmount(0);
       setDate(getCurrentIsoDate());
       setDueDate('');
-      setAccountId(accounts[0]?.id ?? '');
-      setDestinationAccountId(accounts[1]?.id ?? '');
+      const defaultOpAcc =
+        accounts.find((a) => a.purpose === 'operational') ?? accounts[0];
+      setAccountId(defaultOpAcc?.id ?? '');
+      const fallbackDest =
+        defaultDestinationAccountId &&
+        accounts.some((a) => a.id === defaultDestinationAccountId)
+          ? defaultDestinationAccountId
+          : accounts.find((a) => a.id !== defaultOpAcc?.id)?.id ?? '';
+      setDestinationAccountId(fallbackDest);
       setCreditCardId(defaultCardId ?? '');
       setInvoiceMonth(defaultInvoiceMonth ?? getCurrentMonth());
       setInstallments(1);
@@ -129,7 +140,16 @@ export function TransactionFormModal({
       setNotes('');
       setShowAdvanced(false);
     }
-  }, [open, editingTx, defaultType, defaultCardId, defaultInvoiceMonth, accounts.length]);
+  }, [
+    open,
+    editingTx,
+    defaultType,
+    defaultCardId,
+    defaultInvoiceMonth,
+    defaultDestinationAccountId,
+    defaultDescription,
+    accounts.length,
+  ]);
 
   useEffect(() => {
     if (!open) return;
