@@ -1,0 +1,205 @@
+import { describe, expect, it } from 'vitest';
+import {
+  mapAccountFromRow,
+  mapAccountToRow,
+  mapDebtFromRow,
+  mapDebtToRow,
+  mapInvestmentFromRow,
+  mapInvestmentToRow,
+  mapSnapshotFromRow,
+  mapSnapshotToRow,
+  mapTransactionFromRow,
+  mapTransactionToRow,
+  toDeterministicUuid,
+} from '../repositories/supabaseSync';
+import type { Account, Debt, Investment, MonthlySnapshot, Transaction } from '@/domain/types';
+
+const UUID_V4_OR_VALID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const USER_A = '11111111-1111-4111-8111-111111111111';
+const USER_B = '22222222-2222-4222-8222-222222222222';
+const NOW = '2026-12-20T12:00:00.000Z';
+
+describe('toDeterministicUuid', () => {
+  it('gera UUID válido e determinístico para o mesmo ID e namespace', () => {
+    const a = toDeterministicUuid('cat-inc-salary', 'categories', USER_A);
+    const b = toDeterministicUuid('cat-inc-salary', 'categories', USER_A);
+    expect(a).toMatch(UUID_V4_OR_VALID);
+    expect(a).toBe(b);
+  });
+
+  it('preserva UUIDs válidos existentes em lowercase', () => {
+    const existing = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
+    expect(toDeterministicUuid(existing, 'accounts', USER_A)).toBe(existing.toLowerCase());
+  });
+
+  it('isola namespaces e usuários (evita colisão multi-tenant de IDs padrão)', () => {
+    const acc = toDeterministicUuid('shared-id', 'accounts', USER_A);
+    const cat = toDeterministicUuid('shared-id', 'categories', USER_A);
+    const otherUser = toDeterministicUuid('shared-id', 'accounts', USER_B);
+    expect(acc).not.toBe(cat);
+    expect(acc).not.toBe(otherUser);
+  });
+});
+
+describe('supabaseSync roundtrip mappers (camelCase <-> snake_case)', () => {
+  it('preserva campos de Account', () => {
+    const acc: Account = {
+      id: 'acc-main',
+      name: 'Conta Corrente',
+      institution: 'Banco Exemplo',
+      type: 'checking',
+      purpose: 'operational',
+      initialBalance: 1250.75,
+      color: '#3B82F6',
+      archived: false,
+      notes: 'Principal',
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const row = mapAccountToRow(acc, USER_A);
+    expect(row.user_id).toBe(USER_A);
+    expect(row.initial_balance).toBe(1250.75);
+    const back = mapAccountFromRow(row);
+    expect(back.name).toBe(acc.name);
+    expect(back.institution).toBe(acc.institution);
+    expect(back.type).toBe(acc.type);
+    expect(back.purpose).toBe(acc.purpose);
+    expect(back.initialBalance).toBe(acc.initialBalance);
+    expect(back.notes).toBe(acc.notes);
+  });
+
+  it('preserva campos de Transaction incluindo transfer e impostos', () => {
+    const tx: Transaction = {
+      id: 'tx-1',
+      description: 'Salário líquido',
+      type: 'income',
+      status: 'paid',
+      amount: 8500,
+      grossAmount: 10000,
+      taxAmount: 1000,
+      provisionAmount: 500,
+      date: '2026-12-05',
+      paidAt: '2026-12-05',
+      accountId: 'acc-main',
+      categoryId: 'cat-inc-salary',
+      competenceMonth: '2026-12',
+      tags: ['trabalho', 'fixo'],
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const row = mapTransactionToRow(tx, USER_A);
+    expect(row.gross_amount).toBe(10000);
+    expect(row.tax_amount).toBe(1000);
+    expect(row.provision_amount).toBe(500);
+    const back = mapTransactionFromRow(row);
+    expect(back.description).toBe(tx.description);
+    expect(back.amount).toBe(8500);
+    expect(back.grossAmount).toBe(10000);
+    expect(back.taxAmount).toBe(1000);
+    expect(back.provisionAmount).toBe(500);
+    expect(back.tags).toEqual(['trabalho', 'fixo']);
+    expect(back.accountId).toBe(toDeterministicUuid('acc-main', 'accounts', USER_A));
+    expect(back.categoryId).toBe(toDeterministicUuid('cat-inc-salary', 'categories', USER_A));
+  });
+
+  it('preserva campos de Debt', () => {
+    const debt: Debt = {
+      id: 'debt-1',
+      name: 'Financiamento Imóvel',
+      creditor: 'Caixa',
+      type: 'financing',
+      originalAmount: 300000,
+      currentBalance: 245000.5,
+      nominalInterestRateMonthly: 0.0082,
+      cetAnnual: 0.105,
+      amortizationSystem: 'SAC',
+      totalInstallments: 360,
+      paidInstallments: 36,
+      installmentAmount: 2850,
+      startDate: '2023-12-01',
+      firstDueDate: '2024-01-10',
+      status: 'active',
+      linkedAccountId: 'acc-main',
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const row = mapDebtToRow(debt, USER_A);
+    const back = mapDebtFromRow(row);
+    expect(back.name).toBe(debt.name);
+    expect(back.currentBalance).toBe(debt.currentBalance);
+    expect(back.nominalInterestRateMonthly).toBe(debt.nominalInterestRateMonthly);
+    expect(back.cetAnnual).toBe(debt.cetAnnual);
+    expect(back.amortizationSystem).toBe('SAC');
+    expect(back.totalInstallments).toBe(360);
+    expect(back.paidInstallments).toBe(36);
+  });
+
+  it('preserva campos de Investment (incluindo strings numéricas do PostgREST)', () => {
+    const inv: Investment = {
+      id: 'inv-1',
+      name: 'Tesouro IPCA+ 2035',
+      ticker: 'IPCA+2035',
+      assetClass: 'tesouro_direto',
+      purpose: 'retirement',
+      institution: 'Tesouro',
+      accountId: 'acc-broker',
+      liquidity: 'maturity',
+      indexer: 'IPCA+',
+      contractedRate: 0.062,
+      maturityDate: '2035-05-15',
+      quantity: 12.5,
+      averageCost: 2200,
+      currentMarketValue: 31250.45,
+      totalContributed: 27500,
+      totalRedeemed: 0,
+      totalDividendsReceived: 0,
+      priceUpdatedAt: NOW,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const row = mapInvestmentToRow(inv, USER_A);
+    // Simula retorno NUMERIC como string pelo PostgREST
+    row.current_market_value = '31250.45';
+    row.contracted_rate = '0.06200000';
+    const back = mapInvestmentFromRow(row);
+    expect(back.name).toBe(inv.name);
+    expect(back.currentMarketValue).toBe(31250.45);
+    expect(back.contractedRate).toBe(0.062);
+    expect(back.purpose).toBe('retirement');
+  });
+
+  it('preserva campos de MonthlySnapshot', () => {
+    const snap: MonthlySnapshot = {
+      id: 'snap-2026-12',
+      month: '2026-12',
+      operationalBalance: 5000,
+      emergencyReserveTotal: 30000,
+      retirementInvestedTotal: 150000,
+      goalInvestedTotal: 20000,
+      investedTotal: 200000,
+      totalDebtBalance: 45000,
+      netWorth: 160000,
+      grossIncome: 12000,
+      taxesAndProvisions: 2000,
+      netIncome: 10000,
+      essentialExpenses: 5000,
+      totalExpenses: 6500,
+      passiveIncome: 1200,
+      sustainablePassiveIncome: 1100,
+      isManualOverride: true,
+      notes: 'Fechamento anual',
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const row = mapSnapshotToRow(snap, USER_A);
+    const back = mapSnapshotFromRow(row);
+    expect(back.month).toBe('2026-12');
+    expect(back.netWorth).toBe(160000);
+    expect(back.emergencyReserveTotal).toBe(30000);
+    expect(back.retirementInvestedTotal).toBe(150000);
+    expect(back.sustainablePassiveIncome).toBe(1100);
+    expect(back.isManualOverride).toBe(true);
+    expect(back.notes).toBe('Fechamento anual');
+  });
+});

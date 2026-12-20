@@ -1,0 +1,286 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_CATEGORIES, DEFAULT_USER_SETTINGS } from '@/domain/defaults';
+import type { Account, Recurrence, Transaction, WorkspaceData } from '@/domain/types';
+import {
+  computeAccountBalance,
+  computeDashboardMetrics,
+  computePeriodIncomeExpense,
+  computeRecurrenceDrafts,
+  computeSustainablePassiveIncome,
+  computeWealthBuckets,
+} from '@/engine/accounting';
+
+const ts = '2026-01-01T00:00:00.000Z';
+
+function makeBaseData(overrides?: Partial<WorkspaceData>): WorkspaceData {
+  const accounts: Account[] = [
+    {
+      id: 'acc-op',
+      name: 'Conta Corrente',
+      type: 'checking',
+      purpose: 'operational',
+      initialBalance: 1000,
+      color: '#3B82F6',
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    },
+    {
+      id: 'acc-res',
+      name: 'Reserva Selic',
+      type: 'savings',
+      purpose: 'emergency_reserve',
+      initialBalance: 10000,
+      color: '#06B6D4',
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    },
+    {
+      id: 'acc-ret',
+      name: 'Aposentadoria',
+      type: 'brokerage',
+      purpose: 'retirement',
+      initialBalance: 50000,
+      color: '#10B981',
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    },
+    {
+      id: 'acc-goal',
+      name: 'Objetivo Casa',
+      type: 'digital_wallet',
+      purpose: 'goal',
+      initialBalance: 5000,
+      color: '#8B5CF6',
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    },
+  ];
+
+  return {
+    settings: { ...DEFAULT_USER_SETTINGS },
+    accounts,
+    creditCards: [],
+    categories: DEFAULT_CATEGORIES,
+    transactions: [],
+    recurrences: [],
+    debts: [],
+    debtInstallments: [],
+    investments: [],
+    investmentMovements: [],
+    milestones: [],
+    simulationScenarios: [],
+    monthlySnapshots: [],
+    ...overrides,
+  };
+}
+
+describe('engine/accounting', () => {
+  it('exclui transferências entre contas próprias e pagamentos de fatura de receitas/despesas', () => {
+    const data = makeBaseData({
+      transactions: [
+        {
+          id: 't1',
+          description: 'Salário',
+          type: 'income',
+          status: 'paid',
+          amount: 7500,
+          grossAmount: 10000,
+          taxAmount: 1800,
+          provisionAmount: 700,
+          date: '2026-06-05',
+          accountId: 'acc-op',
+          categoryId: 'cat-inc-salary',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 't2',
+          description: 'Compra supermercado (cartão)',
+          type: 'expense',
+          status: 'paid',
+          amount: 1200,
+          date: '2026-06-10',
+          accountId: 'acc-op',
+          categoryId: 'cat-exp-food',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 't3',
+          description: 'Transferência para aposentadoria',
+          type: 'transfer',
+          status: 'paid',
+          amount: 2000,
+          date: '2026-06-12',
+          accountId: 'acc-op',
+          destinationAccountId: 'acc-ret',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 't4',
+          description: 'Pagamento de fatura cartão',
+          type: 'card_payment',
+          status: 'paid',
+          amount: 1200,
+          date: '2026-06-20',
+          accountId: 'acc-op',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+    });
+
+    const summary = computePeriodIncomeExpense(data.transactions, data.categories, {
+      startDate: '2026-06-01',
+      endDate: '2026-06-30',
+    });
+
+    expect(summary.grossIncome).toBe(10000);
+    expect(summary.incomeTaxes).toBe(1800);
+    expect(summary.incomeProvisions).toBe(700);
+    expect(summary.netIncome).toBe(7500);
+    expect(summary.totalExpenses).toBe(1200);
+    expect(summary.investmentCapacity).toBe(6300);
+    expect(summary.excludedTransfersCount).toBe(1);
+    expect(summary.excludedCardPaymentsCount).toBe(1);
+
+    // Saldos reais refletem débito/crédito da transferência e pagamento de fatura
+    expect(computeAccountBalance(data.accounts[0], data.transactions)).toBe(1000 + 7500 - 1200 - 2000 - 1200);
+    expect(computeAccountBalance(data.accounts[2], data.transactions)).toBe(50000 + 2000);
+  });
+
+  it('mantém separação estrita entre Reserva de Emergência, Aposentadoria e Outros Objetivos', () => {
+    const data = makeBaseData({
+      investments: [
+        {
+          id: 'inv-1',
+          name: 'Tesouro Selic',
+          assetClass: 'tesouro_direto',
+          purpose: 'emergency_reserve',
+          liquidity: 'daily',
+          quantity: 1,
+          averageCost: 8000,
+          currentMarketValue: 8500,
+          totalContributed: 8000,
+          totalRedeemed: 0,
+          totalDividendsReceived: 0,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'inv-2',
+          name: 'IVVB11',
+          assetClass: 'etf',
+          purpose: 'retirement',
+          liquidity: 'd1',
+          quantity: 100,
+          averageCost: 250,
+          currentMarketValue: 30000,
+          totalContributed: 25000,
+          totalRedeemed: 0,
+          totalDividendsReceived: 0,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+    });
+
+    const buckets = computeWealthBuckets(data);
+    expect(buckets.operationalBalance).toBe(1000);
+    expect(buckets.emergencyReserveTotal).toBe(18500); // 10k conta + 8.5k ativo
+    expect(buckets.retirementInvestedTotal).toBe(80000); // 50k conta + 30k ativo
+    expect(buckets.goalInvestedTotal).toBe(5000);
+    expect(buckets.investedTotal).toBe(103500);
+  });
+
+  it('protege o Índice de Liberdade Financeira contra pico excepcional de um único mês', () => {
+    const txs: Transaction[] = [
+      // 11 meses recebendo R$ 500 de dividendos
+      ...Array.from({ length: 11 }, (_, idx) => ({
+        id: `y-${idx}`,
+        description: 'Dividendos',
+        type: 'income' as const,
+        status: 'paid' as const,
+        amount: 500,
+        date: `2026-${String(idx + 1).padStart(2, '0')}-15`,
+        accountId: 'acc-ret',
+        categoryId: 'cat-inc-yield',
+        createdAt: ts,
+        updatedAt: ts,
+      })),
+      // 1 mês atípico com R$ 50.000
+      {
+        id: 'y-spike',
+        description: 'Rendimento extraordinário único',
+        type: 'income',
+        status: 'paid',
+        amount: 50000,
+        date: '2026-12-15',
+        accountId: 'acc-ret',
+        categoryId: 'cat-inc-yield',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    ];
+
+    const sustainable = computeSustainablePassiveIncome(txs, DEFAULT_CATEGORIES, [], '2026-12');
+    // Sem proteção seria ~4625/mês; com teto de 2x a mediana (1000) fica em (11*500 + 1000)/12 = 541.67
+    expect(sustainable).toBeLessThan(600);
+    expect(sustainable).toBeCloseTo(541.67, 1);
+
+    // Único mês isolado também deve ser diluído em 12 meses
+    const singleMonthSustainable = computeSustainablePassiveIncome(
+      [txs[11]],
+      DEFAULT_CATEGORIES,
+      [],
+      '2026-12',
+    );
+    expect(singleMonthSustainable).toBeCloseTo(50000 / 12, 1);
+  });
+
+  it('evita divisão por zero no Índice de Liberdade quando despesas essenciais forem zero', () => {
+    const data = makeBaseData();
+    const metrics = computeDashboardMetrics(data, {
+      startDate: '2026-06-01',
+      endDate: '2026-06-30',
+    });
+    expect(metrics.financialIndependencePct).toBe(0);
+    expect(metrics.emergencyReserveTarget).toBe(0);
+    expect(metrics.emergencyReserveProgressPct).toBe(0);
+    expect(metrics.netWorth).toBe(66000);
+  });
+
+  it('gera recorrências mensais de forma idempotente (sem duplicar)', () => {
+    const recurrences: Recurrence[] = [
+      {
+        id: 'rec-1',
+        description: 'Aluguel',
+        type: 'expense',
+        amount: 2500,
+        frequency: 'monthly',
+        dayOfMonth: 31, // deve ajustar para último dia de fevereiro (28 em 2026)
+        accountId: 'acc-op',
+        categoryId: 'cat-exp-housing',
+        startDate: '2026-01-01',
+        active: true,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    ];
+
+    const drafts1 = computeRecurrenceDrafts(recurrences, [], '2026-02');
+    expect(drafts1).toHaveLength(1);
+    expect(drafts1[0].date).toBe('2026-02-28');
+
+    const persisted: Transaction[] = [
+      { ...drafts1[0], id: 'tx-gen-1', createdAt: ts, updatedAt: ts },
+    ];
+    const drafts2 = computeRecurrenceDrafts(recurrences, persisted, '2026-02');
+    expect(drafts2).toHaveLength(0);
+  });
+});

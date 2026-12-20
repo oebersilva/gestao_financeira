@@ -1,0 +1,661 @@
+import { useMemo, useState } from 'react';
+import {
+  Calculator,
+  ChevronDown,
+  ChevronUp,
+  Save,
+  Trash2,
+  ArrowRight,
+  Info,
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from 'recharts';
+import {
+  formatBRL,
+  formatCompactBRL,
+  formatPercent,
+  runInvestmentSimulation,
+  type ContributionFrequency,
+  type IncomeTaxMode,
+  type RateUnit,
+  type SimulatorMode,
+  type TermUnit,
+} from '@/engine';
+import { useAppStore } from '@/stores/useAppStore';
+import { cn, createId } from '@/utils/id';
+import { Card, CardHeader } from '@/components/ui/Card';
+import { KpiCard } from '@/components/ui/KpiCard';
+import { Badge } from '@/components/ui/Badge';
+import { CurrencyInput } from '@/components/ui/CurrencyInput';
+import { HelpTip } from '@/components/ui/HelpTip';
+
+const SCENARIO_COLORS = ['#10B981', '#38BDF8', '#A855F7', '#F59E0B', '#F43F5E'];
+
+const MODE_OPTIONS: Array<{ id: SimulatorMode; title: string; subtitle: string }> = [
+  { id: 'future_value', title: 'Quanto terei?', subtitle: 'Valor final do período' },
+  { id: 'required_contribution', title: 'Quanto investir?', subtitle: 'Aporte p/ atingir a meta' },
+  { id: 'required_term', title: 'Quanto tempo?', subtitle: 'Prazo p/ atingir a meta' },
+  { id: 'required_rate', title: 'Qual taxa?', subtitle: 'Rentabilidade necessária' },
+];
+
+interface InvestmentSimulatorViewProps {
+  onSendToHp12c: () => void;
+}
+
+export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorViewProps) {
+  const data = useAppStore((s) => s.data);
+  const theme = useAppStore((s) => s.theme);
+  const saveSimulationScenario = useAppStore((s) => s.saveSimulationScenario);
+  const deleteSimulationScenario = useAppStore((s) => s.deleteSimulationScenario);
+  const sendToHp12c = useAppStore((s) => s.sendToHp12c);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [mode, setMode] = useState<SimulatorMode>('future_value');
+  const [initialCapital, setInitialCapital] = useState(10000);
+  const [contributionAmount, setContributionAmount] = useState(1000);
+  const [frequency, setFrequency] = useState<ContributionFrequency>('monthly');
+  const [timing, setTiming] = useState<'begin' | 'end'>('end');
+  const [ratePct, setRatePct] = useState(10);
+  const [rateUnit, setRateUnit] = useState<RateUnit>('annual');
+  const [termValue, setTermValue] = useState(10);
+  const [termUnit, setTermUnit] = useState<TermUnit>('years');
+  const [targetFV, setTargetFV] = useState(500000);
+
+  // Advanced
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [inflationPct, setInflationPct] = useState(
+    Number((data.settings.expectedAnnualInflation * 100).toFixed(2)),
+  );
+  const [taxMode, setTaxMode] = useState<IncomeTaxMode>('regressive_br');
+  const [customTaxPct, setCustomTaxPct] = useState(15);
+  const [adminFeePct, setAdminFeePct] = useState(0);
+  const [scenarioName, setScenarioName] = useState('');
+  const [showTable, setShowTable] = useState(false);
+
+  const savedScenarios = useMemo(
+    () =>
+      data.simulationScenarios
+        .filter((s) => s.tool === 'investment_simulator')
+        .slice(0, 5),
+    [data.simulationScenarios],
+  );
+
+  const result = useMemo(() => {
+    try {
+      return runInvestmentSimulation({
+        mode,
+        initialCapital,
+        contributionAmount,
+        contributionFrequency: frequency,
+        contributionTiming: timing,
+        rateValue: ratePct / 100,
+        rateUnit,
+        termValue,
+        termUnit,
+        targetFutureValue: targetFV,
+        annualInflation: inflationPct / 100,
+        incomeTaxMode: taxMode,
+        customTaxRate: customTaxPct / 100,
+        annualAdminFee: adminFeePct / 100,
+      });
+    } catch {
+      return null;
+    }
+  }, [
+    mode,
+    initialCapital,
+    contributionAmount,
+    frequency,
+    timing,
+    ratePct,
+    rateUnit,
+    termValue,
+    termUnit,
+    targetFV,
+    inflationPct,
+    taxMode,
+    customTaxPct,
+    adminFeePct,
+  ]);
+
+  const handleSaveScenario = async () => {
+    if (!result) return;
+    if (savedScenarios.length >= 5) {
+      pushToast('info', 'Limite de 5 cenários atingido. Remova um para salvar outro.');
+      return;
+    }
+    const name =
+      scenarioName.trim() || `Cenário ${savedScenarios.length + 1} (${formatPercent(ratePct, 1)})`;
+    const now = new Date().toISOString();
+    await saveSimulationScenario({
+      id: createId('scen'),
+      tool: 'investment_simulator',
+      name,
+      parameters: {
+        mode,
+        initialCapital,
+        contributionAmount,
+        frequency,
+        ratePct,
+        rateUnit,
+        termValue,
+        termUnit,
+        targetFV,
+        inflationPct,
+        taxMode,
+      },
+      results: {
+        netFutureValue: result.netFutureValue,
+        grossFutureValue: result.grossFutureValue,
+        realNetFutureValue: result.realNetFutureValue,
+        totalInvested: result.totalInvested,
+        grossYield: result.grossYield,
+        months: result.months,
+        effectiveAnnualRatePct: result.effectiveAnnualRatePct,
+        series: result.schedule
+          .filter((r, i, arr) => i === arr.length - 1 || r.month % Math.max(1, Math.floor(arr.length / 24)) === 0)
+          .map((r) => ({ month: r.month, balance: r.netBalance })),
+      },
+      isBaseline: savedScenarios.length === 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    setScenarioName('');
+  };
+
+  const handleTransferToHp12c = () => {
+    if (!result) return;
+    sendToHp12c(result.hp12cTransferParams);
+    onSendToHp12c();
+  };
+
+  // Overlay chart data for comparing up to 5 saved scenarios
+  const comparisonData = useMemo(() => {
+    if (savedScenarios.length < 2) return [];
+    const monthSet = new Set<number>();
+    savedScenarios.forEach((s) => {
+      const pts = (s.results.series as Array<{ month: number; balance: number }>) ?? [];
+      pts.forEach((p) => monthSet.add(p.month));
+    });
+    const months = [...monthSet].sort((a, b) => a - b);
+    return months.map((m) => {
+      const row: Record<string, number> = { month: m };
+      savedScenarios.forEach((s, idx) => {
+        const pts = (s.results.series as Array<{ month: number; balance: number }>) ?? [];
+        const match = pts.find((p) => p.month === m) ?? [...pts].reverse().find((p) => p.month <= m);
+        row[`s${idx}`] = match?.balance ?? 0;
+      });
+      return row;
+    });
+  }, [savedScenarios]);
+
+  const axisColor = theme === 'dark' ? '#94a3b8' : '#475569';
+  const gridColor = theme === 'dark' ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
+
+  return (
+    <div className="space-y-5">
+      {/* 4 Modes */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        {MODE_OPTIONS.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => setMode(opt.id)}
+            className={cn(
+              'rounded-2xl border p-3.5 text-left transition-colors',
+              mode === opt.id
+                ? 'border-emerald-500 bg-emerald-500/12'
+                : 'border-app-border bg-app-surface hover:bg-app-surface-hover',
+            )}
+          >
+            <div className="text-[13.5px] font-bold text-app-text">{opt.title}</div>
+            <div className="text-[11.5px] text-app-text-muted">{opt.subtitle}</div>
+          </button>
+        ))}
+      </div>
+
+      {/* Form Card */}
+      <Card className="p-5 space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div>
+            <label className="block text-[12px] font-medium text-app-text-muted mb-1">
+              Capital inicial (aceita 0)
+            </label>
+            <CurrencyInput value={initialCapital} onChange={setInitialCapital} />
+          </div>
+
+          {mode !== 'required_contribution' && (
+            <div>
+              <label className="block text-[12px] font-medium text-app-text-muted mb-1">
+                Aporte periódico
+              </label>
+              <div className="flex gap-1.5">
+                <CurrencyInput
+                  value={contributionAmount}
+                  onChange={setContributionAmount}
+                  className="flex-1 min-w-0"
+                />
+                <select
+                  value={frequency}
+                  onChange={(e) => setFrequency(e.target.value as ContributionFrequency)}
+                  className="rounded-xl border border-app-border bg-app-surface-2 px-2 py-2 text-[11.5px]"
+                >
+                  <option value="weekly">Sem.</option>
+                  <option value="monthly">Mês</option>
+                  <option value="quarterly">Trim.</option>
+                  <option value="semiannual">Semest.</option>
+                  <option value="annual">Ano</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {mode !== 'required_rate' && (
+            <div>
+              <label className="block text-[12px] font-medium text-app-text-muted mb-1">
+                Rentabilidade (%)
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  step="0.1"
+                  value={ratePct}
+                  onChange={(e) => setRatePct(Number(e.target.value))}
+                  className="flex-1 min-w-0 rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
+                />
+                <select
+                  value={rateUnit}
+                  onChange={(e) => setRateUnit(e.target.value as RateUnit)}
+                  className="rounded-xl border border-app-border bg-app-surface-2 px-2 py-2 text-[11.5px]"
+                >
+                  <option value="annual">a.a.</option>
+                  <option value="monthly">a.m.</option>
+                  <option value="daily_252">a.d. (252)</option>
+                  <option value="daily_365">a.d. (365)</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {mode !== 'required_term' && (
+            <div>
+              <label className="block text-[12px] font-medium text-app-text-muted mb-1">
+                Prazo
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  value={termValue}
+                  onChange={(e) => setTermValue(Number(e.target.value))}
+                  className="flex-1 min-w-0 rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
+                />
+                <select
+                  value={termUnit}
+                  onChange={(e) => setTermUnit(e.target.value as TermUnit)}
+                  className="rounded-xl border border-app-border bg-app-surface-2 px-2 py-2 text-[11.5px]"
+                >
+                  <option value="years">Anos</option>
+                  <option value="months">Meses</option>
+                  <option value="days">Dias</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {mode !== 'future_value' && (
+            <div>
+              <label className="block text-[12px] font-medium text-app-text-muted mb-1">
+                Meta desejada (Valor Futuro)
+              </label>
+              <CurrencyInput value={targetFV} onChange={setTargetFV} />
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-app-text-muted hover:text-app-text"
+          >
+            {showAdvanced ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            {showAdvanced ? 'Ocultar opções avançadas' : 'Opções avançadas (inflação, IR, taxas, início/fim)'}
+          </button>
+
+          {result && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={scenarioName}
+                onChange={(e) => setScenarioName(e.target.value)}
+                placeholder="Nome do cenário..."
+                className="w-40 rounded-xl border border-app-border bg-app-surface-2 px-3 py-1.5 text-[12px]"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveScenario()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-app-border bg-app-surface px-3 py-1.5 text-[12px] font-medium hover:bg-app-surface-hover"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Salvar ({savedScenarios.length}/5)
+              </button>
+              <button
+                type="button"
+                onClick={handleTransferToHp12c}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-emerald-500"
+              >
+                <Calculator className="h-3.5 w-3.5" />
+                Enviar para HP12C
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {showAdvanced && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl border border-app-border bg-app-surface-2/60 p-3.5">
+            <div>
+              <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                Momento do aporte
+              </label>
+              <select
+                value={timing}
+                onChange={(e) => setTiming(e.target.value as 'begin' | 'end')}
+                className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px]"
+              >
+                <option value="end">Final do período (END)</option>
+                <option value="begin">Início do período (BEGIN)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                Inflação estimada (% a.a.)
+              </label>
+              <input
+                type="number"
+                step="0.1"
+                value={inflationPct}
+                onChange={(e) => setInflationPct(Number(e.target.value))}
+                className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px] tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                Imposto de Renda
+              </label>
+              <select
+                value={taxMode}
+                onChange={(e) => setTaxMode(e.target.value as IncomeTaxMode)}
+                className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px]"
+              >
+                <option value="regressive_br">Tabela regressiva BR (22,5%→15%)</option>
+                <option value="fixed_15">Alíquota fixa 15%</option>
+                <option value="exempt">Isento (LCI/LCA/FII)</option>
+                <option value="custom">Personalizado</option>
+              </select>
+            </div>
+            {taxMode === 'custom' ? (
+              <div>
+                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                  IR personalizado (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={customTaxPct}
+                  onChange={(e) => setCustomTaxPct(Number(e.target.value))}
+                  className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px] tabular-nums"
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                  Taxa administração (% a.a.)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  value={adminFeePct}
+                  onChange={(e) => setAdminFeePct(Number(e.target.value))}
+                  className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px] tabular-nums"
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </Card>
+
+      {/* Results */}
+      {result && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <KpiCard
+              label={
+                mode === 'required_contribution'
+                  ? 'Aporte Mensal Necessário'
+                  : mode === 'required_term'
+                    ? 'Tempo Estimado'
+                    : mode === 'required_rate'
+                      ? 'Taxa Mensal Necessária'
+                      : 'Patrimônio Líquido Estimado'
+              }
+              value={
+                mode === 'required_contribution'
+                  ? formatBRL(result.solvedValue)
+                  : mode === 'required_term'
+                    ? `${result.months} meses (${(result.months / 12).toFixed(1)} anos)`
+                    : mode === 'required_rate'
+                      ? `${formatPercent(result.effectiveMonthlyRatePct, 2)} a.m.`
+                      : formatBRL(result.netFutureValue)
+              }
+              subtitle={
+                mode === 'required_rate'
+                  ? `Equivale a ${formatPercent(result.effectiveAnnualRatePct, 2)} a.a.`
+                  : `Bruto: ${formatBRL(result.grossFutureValue, false)} · IR: ${formatBRL(result.estimatedTax, false)}`
+              }
+              icon={Calculator}
+              tone="positive"
+            />
+            <KpiCard
+              label="Total Investido"
+              value={formatBRL(result.totalInvested)}
+              subtitle={`Inicial ${formatCompactBRL(result.initialCapital)} + Aportes ${formatCompactBRL(result.totalContributions)}`}
+              icon={Calculator}
+              tone="info"
+            />
+            <KpiCard
+              label="Rendimentos Acumulados"
+              value={formatBRL(result.grossYield)}
+              subtitle={`Rentab. nominal: +${formatPercent(result.nominalReturnPct, 1)}`}
+              icon={Calculator}
+              tone={result.grossYield >= 0 ? 'positive' : 'negative'}
+            />
+            <KpiCard
+              label="Poder de Compra Hoje"
+              value={formatBRL(result.realNetFutureValue)}
+              subtitle={`Real (após inflação): +${formatPercent(result.realReturnPct, 1)}`}
+              icon={Calculator}
+              tone="accent"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 text-[11.5px] text-app-text-subtle px-1">
+            <Info className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Simulações são projeções matemáticas com base nos parâmetros informados e <strong>não representam garantia de rentabilidade futura</strong>.
+            </span>
+          </div>
+
+          <Card>
+            <CardHeader
+              title="Evolução patrimonial simulada"
+              subtitle="Compare o total aplicado, saldo bruto e poder de compra real descontado da inflação."
+            />
+            <div className="h-[290px] px-3 pb-4">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={result.schedule}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                  <XAxis
+                    dataKey="month"
+                    tick={{ fill: axisColor, fontSize: 11 }}
+                    tickFormatter={(m) => `M${m}`}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fill: axisColor, fontSize: 11 }}
+                    tickFormatter={(v) => formatCompactBRL(v)}
+                    axisLine={false}
+                    tickLine={false}
+                    width={66}
+                  />
+                  <Tooltip
+                    formatter={(v: number) => formatBRL(v)}
+                    labelFormatter={(m) => `Mês ${m}`}
+                    contentStyle={{
+                      backgroundColor: theme === 'dark' ? '#11192a' : '#ffffff',
+                      borderColor: theme === 'dark' ? '#1e293b' : '#e2e8f0',
+                      borderRadius: '12px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Area type="monotone" dataKey="netBalance" name="Saldo líquido" stroke="#10B981" fill="#10B981" fillOpacity={0.25} />
+                  <Area type="monotone" dataKey="realBalance" name="Poder de compra hoje" stroke="#38BDF8" fill="#38BDF8" fillOpacity={0.18} />
+                  <Area type="monotone" dataKey="totalInvested" name="Total aportado" stroke="#94a3b8" fill="#94a3b8" fillOpacity={0.12} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+
+          {/* Comparador de até 5 cenários */}
+          {savedScenarios.length > 0 && (
+            <Card className="p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[14px] font-semibold flex items-center">
+                  Cenários salvos ({savedScenarios.length}/5)
+                  <HelpTip text="Salve até 5 simulações diferentes (ex.: conservador, base e otimista) para comparar lado a lado." />
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                {savedScenarios.map((s, idx) => (
+                  <div
+                    key={s.id}
+                    className="rounded-xl border border-app-border bg-app-surface-2 p-3 space-y-1"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <Badge variant="neutral">
+                        <span
+                          className="h-2 w-2 rounded-full mr-1"
+                          style={{ backgroundColor: SCENARIO_COLORS[idx % SCENARIO_COLORS.length] }}
+                        />
+                        <span className="truncate max-w-[110px]">{s.name}</span>
+                      </Badge>
+                      <button
+                        type="button"
+                        onClick={() => void deleteSimulationScenario(s.id)}
+                        className="text-app-text-subtle hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="text-[15px] font-bold tabular-nums text-emerald-500">
+                      {formatBRL(Number(s.results.netFutureValue ?? 0), false)}
+                    </div>
+                    <div className="text-[11px] text-app-text-subtle tabular-nums">
+                      Real: {formatBRL(Number(s.results.realNetFutureValue ?? 0), false)} · {String(s.results.months ?? 0)}m
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {comparisonData.length > 0 && (
+                <div className="h-[240px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={comparisonData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis dataKey="month" tick={{ fill: axisColor, fontSize: 11 }} tickFormatter={(m) => `M${m}`} />
+                      <YAxis tick={{ fill: axisColor, fontSize: 11 }} tickFormatter={(v) => formatCompactBRL(v)} width={66} />
+                      <Tooltip formatter={(v: number) => formatBRL(v)} labelFormatter={(m) => `Mês ${m}`} />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      {savedScenarios.map((s, idx) => (
+                        <Line
+                          key={s.id}
+                          type="monotone"
+                          dataKey={`s${idx}`}
+                          name={s.name}
+                          stroke={SCENARIO_COLORS[idx % SCENARIO_COLORS.length]}
+                          strokeWidth={2}
+                          dot={false}
+                        />
+                      ))}
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* Tabela mês a mês */}
+          <Card className="overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowTable((v) => !v)}
+              className="w-full px-5 py-3.5 flex items-center justify-between text-[13px] font-semibold hover:bg-app-surface-hover/40"
+            >
+              <span>Tabela detalhada mês a mês ({result.schedule.length} meses)</span>
+              {showTable ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </button>
+            {showTable && (
+              <div className="border-t border-app-border overflow-x-auto max-h-[380px] overflow-y-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 bg-app-surface-2 text-[10.5px] uppercase tracking-wider text-app-text-subtle border-b border-app-border">
+                    <tr>
+                      <th className="px-4 py-2">Mês</th>
+                      <th className="px-4 py-2 text-right">Aporte</th>
+                      <th className="px-4 py-2 text-right">Rendimento</th>
+                      <th className="px-4 py-2 text-right">Total aplicado</th>
+                      <th className="px-4 py-2 text-right">Saldo bruto</th>
+                      <th className="px-4 py-2 text-right">Saldo líquido</th>
+                      <th className="px-4 py-2 text-right">Real hoje</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-app-border tabular-nums">
+                    {result.schedule.map((row) => (
+                      <tr key={row.month} className="hover:bg-app-surface-hover/40">
+                        <td className="px-4 py-2 font-medium">{row.month}</td>
+                        <td className="px-4 py-2 text-right">{formatBRL(row.contribution)}</td>
+                        <td className="px-4 py-2 text-right text-emerald-500">
+                          {formatBRL(row.monthlyYield)}
+                        </td>
+                        <td className="px-4 py-2 text-right text-app-text-muted">
+                          {formatBRL(row.totalInvested)}
+                        </td>
+                        <td className="px-4 py-2 text-right">{formatBRL(row.grossBalance)}</td>
+                        <td className="px-4 py-2 text-right font-semibold">{formatBRL(row.netBalance)}</td>
+                        <td className="px-4 py-2 text-right text-sky-500">{formatBRL(row.realBalance)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}

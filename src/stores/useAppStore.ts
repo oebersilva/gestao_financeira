@@ -1,0 +1,909 @@
+import { create } from 'zustand';
+import {
+  getFinanceRepository,
+  getSupabaseClient,
+  isSupabaseConfigured,
+  pullWorkspaceFromSupabase,
+  pushWorkspaceToSupabase,
+} from '@/data/repositories';
+import { DEFAULT_USER_SETTINGS } from '@/domain/defaults';
+import type {
+  Account,
+  Category,
+  CreditCard,
+  DateRange,
+  Debt,
+  DebtInstallment,
+  Investment,
+  InvestmentMovement,
+  Milestone,
+  MonthlySnapshot,
+  PeriodPreset,
+  Recurrence,
+  SimulationScenario,
+  ThemeMode,
+  Transaction,
+  UserSettings,
+  WorkspaceBackup,
+  WorkspaceData,
+  WorkspaceMode,
+} from '@/domain/types';
+import {
+  computeRecurrenceDrafts,
+  generateAmortizationSchedule,
+  getCurrentIsoDate,
+  getCurrentMonth,
+  resolvePeriodRange,
+  type Hp12cTvmTransfer,
+} from '@/engine';
+import { createId } from '@/utils/id';
+
+const STORAGE_MODE_KEY = 'pfi_workspace_mode';
+const STORAGE_THEME_KEY = 'pfi_theme_mode';
+const STORAGE_LAST_SYNC_PREFIX = 'pfi_last_sync_';
+
+let authListenerRegistered = false;
+
+export interface AuthUserInfo {
+  id: string;
+  email: string;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+}
+
+function readLastSyncedAt(userId: string): string | null {
+  if (typeof window === 'undefined') return null;
+  return window.localStorage.getItem(`${STORAGE_LAST_SYNC_PREFIX}${userId}`);
+}
+
+function writeLastSyncedAt(userId: string, iso: string): void {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(`${STORAGE_LAST_SYNC_PREFIX}${userId}`, iso);
+}
+
+function readInitialMode(): WorkspaceMode {
+  if (typeof window === 'undefined') return 'real';
+  const saved = window.localStorage.getItem(STORAGE_MODE_KEY);
+  return saved === 'demo' ? 'demo' : 'real';
+}
+
+function readInitialTheme(): ThemeMode {
+  if (typeof window === 'undefined') return 'dark';
+  const saved = window.localStorage.getItem(STORAGE_THEME_KEY);
+  return saved === 'light' ? 'light' : 'dark';
+}
+
+function applyThemeToDom(theme: ThemeMode): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (theme === 'dark') {
+    root.classList.add('dark');
+  } else {
+    root.classList.remove('dark');
+  }
+}
+
+export interface ToastMessage {
+  id: string;
+  type: 'success' | 'error' | 'info';
+  message: string;
+}
+
+interface QuickTxModalState {
+  open: boolean;
+  defaultType?: Transaction['type'];
+  editingTx?: Transaction | null;
+}
+
+interface AppStoreState {
+  initialized: boolean;
+  loading: boolean;
+  error: string | null;
+  workspaceMode: WorkspaceMode;
+  theme: ThemeMode;
+  periodPreset: PeriodPreset;
+  referenceMonth: string;
+  customRange: DateRange;
+  data: WorkspaceData;
+  toasts: ToastMessage[];
+  quickTxModal: QuickTxModalState;
+  hp12cTransferPayload: Hp12cTvmTransfer | null;
+
+  // Auth & Cloud Sync
+  supabaseConfigured: boolean;
+  authUser: AuthUserInfo | null;
+  authModalOpen: boolean;
+  syncing: boolean;
+  lastSyncedAt: string | null;
+
+  // Actions
+  init: () => Promise<void>;
+  openAuthModal: () => void;
+  closeAuthModal: () => void;
+  signInWithPassword: (email: string, password: string) => Promise<ActionResult>;
+  signUpWithPassword: (email: string, password: string) => Promise<ActionResult>;
+  signInWithMagicLink: (email: string) => Promise<ActionResult>;
+  signOut: () => Promise<void>;
+  syncPushToCloud: () => Promise<ActionResult>;
+  syncPullFromCloud: () => Promise<ActionResult>;
+  refreshData: () => Promise<void>;
+  setWorkspaceMode: (mode: WorkspaceMode) => Promise<void>;
+  setTheme: (theme: ThemeMode) => Promise<void>;
+  toggleTheme: () => Promise<void>;
+  setPeriodPreset: (preset: PeriodPreset) => void;
+  setReferenceMonth: (month: string) => void;
+  setCustomRange: (range: DateRange) => void;
+  openQuickTxModal: (opts?: { defaultType?: Transaction['type']; editingTx?: Transaction | null }) => void;
+  closeQuickTxModal: () => void;
+  pushToast: (type: ToastMessage['type'], message: string) => void;
+  dismissToast: (id: string) => void;
+
+  // CRUD
+  updateSettings: (patch: Partial<UserSettings>) => Promise<void>;
+  saveAccount: (account: Account) => Promise<void>;
+  deleteAccount: (id: string) => Promise<void>;
+  saveCreditCard: (card: CreditCard) => Promise<void>;
+  deleteCreditCard: (id: string) => Promise<void>;
+  saveCategory: (category: Category) => Promise<void>;
+  deleteCategory: (id: string) => Promise<void>;
+  saveTransaction: (tx: Transaction) => Promise<void>;
+  bulkImportTransactions: (txs: Transaction[]) => Promise<number>;
+  deleteTransaction: (id: string) => Promise<void>;
+  markTransactionPaid: (tx: Transaction) => Promise<void>;
+  saveRecurrence: (rec: Recurrence) => Promise<void>;
+  deleteRecurrence: (id: string) => Promise<void>;
+  generateMonthRecurrences: (targetMonth?: string) => Promise<number>;
+  saveDebt: (debt: Debt, regenerateSchedule?: boolean) => Promise<void>;
+  deleteDebt: (id: string) => Promise<void>;
+  payDebtInstallment: (params: {
+    installmentId: string;
+    paidAt?: string;
+    accountId?: string;
+    categoryId?: string;
+  }) => Promise<void>;
+  applyExtraordinaryAmortization: (params: {
+    debtId: string;
+    extraAmount: number;
+    paidAt?: string;
+    mode: 'reduce_term' | 'reduce_installment';
+    accountId?: string;
+    notes?: string;
+  }) => Promise<void>;
+  saveInvestment: (
+    investment: Investment,
+    options?: { debitInitialFromAccount?: boolean },
+  ) => Promise<void>;
+  deleteInvestment: (id: string) => Promise<void>;
+  updateInvestmentValuation: (investmentId: string, newMarketValue: number) => Promise<void>;
+  recordInvestmentMovement: (
+    movement: InvestmentMovement,
+    options?: { createPassiveIncomeTx?: boolean },
+  ) => Promise<void>;
+  deleteInvestmentMovement: (id: string) => Promise<void>;
+  saveSimulationScenario: (scenario: SimulationScenario) => Promise<void>;
+  deleteSimulationScenario: (id: string) => Promise<void>;
+  saveMilestone: (milestone: Milestone) => Promise<void>;
+  deleteMilestone: (id: string) => Promise<void>;
+  sendToHp12c: (payload: Hp12cTvmTransfer) => void;
+  clearHp12cTransfer: () => void;
+  completeQuickOnboarding: (params: {
+    displayName: string;
+    operationalBalance: number;
+    emergencyReserveBalance: number;
+    monthlyNetIncome: number;
+    monthlyEssentialExpenses: number;
+    emergencyReserveMonths: 3 | 6 | 12;
+    desiredRetirementMonthlyIncome: number;
+  }) => Promise<void>;
+  saveMonthlySnapshot: (snapshot: MonthlySnapshot) => Promise<void>;
+  deleteMonthlySnapshot: (id: string) => Promise<void>;
+  syncSnapshotNow: (month?: string) => Promise<void>;
+  exportBackup: () => Promise<WorkspaceBackup>;
+  importBackup: (backup: WorkspaceBackup) => Promise<void>;
+  resetDemoData: () => Promise<void>;
+}
+
+const emptyData: WorkspaceData = {
+  settings: { ...DEFAULT_USER_SETTINGS },
+  accounts: [],
+  creditCards: [],
+  categories: [],
+  transactions: [],
+  recurrences: [],
+  debts: [],
+  debtInstallments: [],
+  investments: [],
+  investmentMovements: [],
+  milestones: [],
+  simulationScenarios: [],
+  monthlySnapshots: [],
+};
+
+const initialMonth = getCurrentMonth();
+
+export const useAppStore = create<AppStoreState>((set, get) => ({
+  initialized: false,
+  loading: true,
+  error: null,
+  workspaceMode: readInitialMode(),
+  theme: readInitialTheme(),
+  periodPreset: 'year',
+  referenceMonth: initialMonth,
+  customRange: resolvePeriodRange('month', initialMonth),
+  data: emptyData,
+  toasts: [],
+  quickTxModal: { open: false, defaultType: 'expense', editingTx: null },
+  hp12cTransferPayload: null,
+  supabaseConfigured: isSupabaseConfigured(),
+  authUser: null,
+  authModalOpen: false,
+  syncing: false,
+  lastSyncedAt: null,
+
+  pushToast: (type, message) => {
+    const id = createId('toast');
+    set((state) => ({ toasts: [...state.toasts, { id, type, message }] }));
+    window.setTimeout(() => {
+      get().dismissToast(id);
+    }, 4200);
+  },
+
+  dismissToast: (id) => {
+    set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
+  },
+
+  init: async () => {
+    const theme = get().theme;
+    applyThemeToDom(theme);
+    const mode = get().workspaceMode;
+    const configured = isSupabaseConfigured();
+    set({ loading: true, error: null, supabaseConfigured: configured });
+    try {
+      const repo = getFinanceRepository(mode);
+      await repo.initialize();
+      const data = await repo.loadAll();
+
+      let authUser: AuthUserInfo | null = null;
+      let lastSyncedAt: string | null = null;
+      if (configured) {
+        const client = getSupabaseClient();
+        if (client) {
+          const { data: sessionData } = await client.auth.getSession();
+          const u = sessionData.session?.user;
+          if (u?.id) {
+            authUser = { id: u.id, email: u.email ?? '' };
+            lastSyncedAt = readLastSyncedAt(u.id);
+          }
+          if (!authListenerRegistered) {
+            authListenerRegistered = true;
+            client.auth.onAuthStateChange((_event, session) => {
+              const user = session?.user;
+              if (user?.id) {
+                set({
+                  authUser: { id: user.id, email: user.email ?? '' },
+                  lastSyncedAt: readLastSyncedAt(user.id),
+                });
+              } else {
+                set({ authUser: null, lastSyncedAt: null });
+              }
+            });
+          }
+        }
+      }
+
+      set({ data, authUser, lastSyncedAt, initialized: true, loading: false });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Erro ao inicializar banco de dados.';
+      set({ error: message, loading: false, initialized: true });
+    }
+  },
+
+  openAuthModal: () => set({ authModalOpen: true }),
+  closeAuthModal: () => set({ authModalOpen: false }),
+
+  signInWithPassword: async (email, password) => {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, message: 'Supabase não configurado neste ambiente.' };
+    const { data, error } = await client.auth.signInWithPassword({ email, password });
+    if (error) {
+      const msg = /invalid login/i.test(error.message)
+        ? 'E-mail ou senha incorretos.'
+        : /email not confirmed/i.test(error.message)
+          ? 'Confirme seu e-mail antes de entrar (verifique sua caixa de entrada).'
+          : error.message;
+      return { ok: false, message: msg };
+    }
+    if (data.user) {
+      set({
+        authUser: { id: data.user.id, email: data.user.email ?? email },
+        lastSyncedAt: readLastSyncedAt(data.user.id),
+      });
+    }
+    get().pushToast('success', 'Login realizado com sucesso!');
+    return { ok: true, message: 'Conectado.' };
+  },
+
+  signUpWithPassword: async (email, password) => {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, message: 'Supabase não configurado neste ambiente.' };
+    const { data, error } = await client.auth.signUp({ email, password });
+    if (error) return { ok: false, message: error.message };
+    if (data.session?.user) {
+      set({
+        authUser: { id: data.session.user.id, email: data.session.user.email ?? email },
+        lastSyncedAt: readLastSyncedAt(data.session.user.id),
+      });
+      get().pushToast('success', 'Conta criada e conectada!');
+      return { ok: true, message: 'Conta criada e pronta para sincronizar!' };
+    }
+    return {
+      ok: true,
+      message: 'Conta criada! Verifique seu e-mail para confirmar o cadastro antes de entrar.',
+    };
+  },
+
+  signInWithMagicLink: async (email) => {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, message: 'Supabase não configurado neste ambiente.' };
+    const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await client.auth.signInWithOtp({
+      email,
+      options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+    });
+    if (error) return { ok: false, message: error.message };
+    return {
+      ok: true,
+      message: 'Link enviado! Abra seu e-mail e clique no link para entrar automaticamente.',
+    };
+  },
+
+  signOut: async () => {
+    const client = getSupabaseClient();
+    if (client) {
+      await client.auth.signOut();
+    }
+    set({ authUser: null, lastSyncedAt: null });
+    get().pushToast('info', 'Você saiu da sua conta. Seus dados locais continuam salvos.');
+  },
+
+  syncPushToCloud: async () => {
+    const { workspaceMode, authUser, data } = get();
+    if (workspaceMode !== 'real') {
+      const msg = 'Troque para Dados Reais para sincronizar com a nuvem.';
+      get().pushToast('error', msg);
+      return { ok: false, message: msg };
+    }
+    if (!authUser) {
+      set({ authModalOpen: true });
+      return { ok: false, message: 'Faça login para sincronizar.' };
+    }
+    set({ syncing: true });
+    try {
+      const result = await pushWorkspaceToSupabase(data, authUser.id);
+      writeLastSyncedAt(authUser.id, result.syncedAt);
+      set({ syncing: false, lastSyncedAt: result.syncedAt });
+      const msg = 'Dados reais enviados para a nuvem com sucesso!';
+      get().pushToast('success', msg);
+      return { ok: true, message: msg };
+    } catch (err) {
+      set({ syncing: false });
+      const msg = err instanceof Error ? err.message : 'Falha ao enviar dados para a nuvem.';
+      get().pushToast('error', msg);
+      return { ok: false, message: msg };
+    }
+  },
+
+  syncPullFromCloud: async () => {
+    const { workspaceMode, authUser } = get();
+    if (workspaceMode !== 'real') {
+      const msg = 'Troque para Dados Reais para sincronizar com a nuvem.';
+      get().pushToast('error', msg);
+      return { ok: false, message: msg };
+    }
+    if (!authUser) {
+      set({ authModalOpen: true });
+      return { ok: false, message: 'Faça login para baixar seus dados.' };
+    }
+    set({ syncing: true });
+    try {
+      const pulled = await pullWorkspaceFromSupabase(authUser.id);
+      if (!pulled.hasRemoteData) {
+        set({ syncing: false });
+        const msg =
+          'Ainda não há dados salvos na nuvem para esta conta. Envie seus dados locais primeiro.';
+        get().pushToast('info', msg);
+        return { ok: false, message: msg };
+      }
+      const repo = getFinanceRepository('real');
+      await repo.importBackup({
+        schemaVersion: 1,
+        exportedAt: pulled.syncedAt,
+        workspaceMode: 'real',
+        data: pulled.data,
+      });
+      await get().refreshData();
+      writeLastSyncedAt(authUser.id, pulled.syncedAt);
+      set({ syncing: false, lastSyncedAt: pulled.syncedAt });
+      const msg = 'Dados baixados da nuvem e atualizados neste dispositivo!';
+      get().pushToast('success', msg);
+      return { ok: true, message: msg };
+    } catch (err) {
+      set({ syncing: false });
+      const msg = err instanceof Error ? err.message : 'Falha ao baixar dados da nuvem.';
+      get().pushToast('error', msg);
+      return { ok: false, message: msg };
+    }
+  },
+
+  refreshData: async () => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    const data = await repo.loadAll();
+    set({ data });
+  },
+
+  setWorkspaceMode: async (mode) => {
+    if (mode === get().workspaceMode && get().initialized) return;
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(STORAGE_MODE_KEY, mode);
+    }
+    set({ workspaceMode: mode, loading: true, error: null });
+    try {
+      const repo = getFinanceRepository(mode);
+      await repo.initialize();
+      const data = await repo.loadAll();
+      set({ data, loading: false });
+      get().pushToast(
+        'info',
+        mode === 'demo'
+          ? 'Modo Demonstração ativo (banco isolado).'
+          : 'Modo Dados Reais ativo (banco pessoal isolado).',
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Falha ao alternar ambiente.';
+      set({ error: message, loading: false });
+      get().pushToast('error', message);
+    }
+  },
+
+  setTheme: async (theme) => {
+    applyThemeToDom(theme);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(STORAGE_THEME_KEY, theme);
+    }
+    set({ theme });
+    try {
+      const repo = getFinanceRepository(get().workspaceMode);
+      const updated = await repo.updateSettings({ theme });
+      set((state) => ({ data: { ...state.data, settings: updated } }));
+    } catch {
+      // Tema já aplicado visualmente
+    }
+  },
+
+  toggleTheme: async () => {
+    await get().setTheme(get().theme === 'dark' ? 'light' : 'dark');
+  },
+
+  setPeriodPreset: (preset) => set({ periodPreset: preset }),
+  setReferenceMonth: (month) => set({ referenceMonth: month }),
+  setCustomRange: (range) => set({ customRange: range, periodPreset: 'custom' }),
+
+  openQuickTxModal: (opts) =>
+    set({
+      quickTxModal: {
+        open: true,
+        defaultType: opts?.defaultType ?? 'expense',
+        editingTx: opts?.editingTx ?? null,
+      },
+    }),
+
+  closeQuickTxModal: () =>
+    set({ quickTxModal: { open: false, defaultType: 'expense', editingTx: null } }),
+
+  updateSettings: async (patch) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.updateSettings(patch);
+    await get().refreshData();
+    get().pushToast('success', 'Configurações salvas.');
+  },
+
+  saveAccount: async (account) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertAccount(account);
+    await get().refreshData();
+    get().pushToast('success', 'Conta salva com sucesso.');
+  },
+
+  deleteAccount: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteAccount(id);
+    await get().refreshData();
+    get().pushToast('success', 'Conta excluída.');
+  },
+
+  saveCreditCard: async (card) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertCreditCard(card);
+    await get().refreshData();
+    get().pushToast('success', 'Cartão salvo com sucesso.');
+  },
+
+  deleteCreditCard: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteCreditCard(id);
+    await get().refreshData();
+    get().pushToast('success', 'Cartão excluído.');
+  },
+
+  saveCategory: async (category) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertCategory(category);
+    await get().refreshData();
+    get().pushToast('success', 'Categoria salva.');
+  },
+
+  deleteCategory: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteCategory(id);
+    await get().refreshData();
+    get().pushToast('success', 'Categoria excluída.');
+  },
+
+  saveTransaction: async (tx) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertTransaction(tx);
+    await get().refreshData();
+    get().pushToast('success', 'Movimentação registrada.');
+  },
+
+  bulkImportTransactions: async (txs) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    const count = await repo.bulkAddTransactions(txs);
+    await get().refreshData();
+    if (count > 0) {
+      get().pushToast('success', `${count} lançamento(s) adicionado(s) com sucesso.`);
+    } else {
+      get().pushToast('info', 'Todos os lançamentos selecionados já existiam no extrato.');
+    }
+    return count;
+  },
+
+  deleteTransaction: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteTransaction(id);
+    await get().refreshData();
+    get().pushToast('success', 'Movimentação excluída.');
+  },
+
+  markTransactionPaid: async (tx) => {
+    const nowIso = new Date().toISOString();
+    const today = nowIso.slice(0, 10);
+    await get().saveTransaction({
+      ...tx,
+      status: 'paid',
+      paidAt: today,
+      updatedAt: nowIso,
+    });
+  },
+
+  saveRecurrence: async (rec) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertRecurrence(rec);
+    await get().refreshData();
+    get().pushToast('success', 'Recorrência salva.');
+  },
+
+  deleteRecurrence: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteRecurrence(id);
+    await get().refreshData();
+    get().pushToast('success', 'Recorrência removida.');
+  },
+
+  generateMonthRecurrences: async (targetMonth = getCurrentMonth()) => {
+    const { data, workspaceMode } = get();
+    const drafts = computeRecurrenceDrafts(data.recurrences, data.transactions, targetMonth);
+    if (drafts.length === 0) {
+      get().pushToast('info', 'Nenhum lançamento recorrente pendente para este mês.');
+      return 0;
+    }
+    const now = new Date().toISOString();
+    const txs: Transaction[] = drafts.map((d) => ({
+      ...d,
+      id: createId('tx'),
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const repo = getFinanceRepository(workspaceMode);
+    const count = await repo.bulkAddTransactions(txs);
+    await get().refreshData();
+    get().pushToast('success', `${count} lançamento(s) recorrente(s) gerado(s) para ${targetMonth}.`);
+    return count;
+  },
+
+  saveDebt: async (debt, regenerateSchedule = true) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertDebt(debt);
+    if (regenerateSchedule) {
+      const remaining = Math.max(0, debt.totalInstallments - debt.paidInstallments);
+      const schedule = generateAmortizationSchedule({
+        principal: debt.currentBalance,
+        monthlyRate: debt.nominalInterestRateMonthly,
+        totalInstallments: remaining,
+        system: debt.amortizationSystem,
+        customInstallment: debt.amortizationSystem === 'CUSTOM' ? debt.installmentAmount : undefined,
+        firstDueDate: debt.firstDueDate,
+      });
+      const now = new Date().toISOString();
+      const installments: DebtInstallment[] = schedule.rows.map((row) => ({
+        id: createId('inst'),
+        debtId: debt.id,
+        ...row,
+        status: 'pending',
+        isExtraordinary: false,
+        createdAt: now,
+        updatedAt: now,
+      }));
+      await repo.replaceDebtInstallments(debt.id, installments);
+      if (schedule.firstInstallment > 0 && !debt.installmentAmount) {
+        await repo.upsertDebt({ ...debt, installmentAmount: schedule.firstInstallment });
+      }
+    }
+    await get().refreshData();
+    get().pushToast('success', 'Dívida salva com cronograma de parcelas.');
+  },
+
+  deleteDebt: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteDebt(id);
+    await get().refreshData();
+    get().pushToast('success', 'Dívida removida.');
+  },
+
+  payDebtInstallment: async ({ installmentId, paidAt, accountId, categoryId }) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.markDebtInstallmentPaid({
+      installmentId,
+      paidAt: paidAt ?? getCurrentIsoDate(),
+      accountId,
+      categoryId,
+    });
+    await get().refreshData();
+    get().pushToast('success', 'Parcela marcada como paga!');
+  },
+
+  applyExtraordinaryAmortization: async ({ debtId, extraAmount, paidAt, mode, accountId, notes }) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.applyExtraordinaryDebtPayment({
+      debtId,
+      extraAmount,
+      paidAt: paidAt ?? getCurrentIsoDate(),
+      mode,
+      accountId,
+      notes,
+    });
+    await get().refreshData();
+    get().pushToast('success', 'Amortização extraordinária aplicada com sucesso!');
+  },
+
+  saveInvestment: async (investment, options) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    const existing = get().data.investments.find((i) => i.id === investment.id);
+    await repo.upsertInvestment(investment);
+
+    if (!existing && options?.debitInitialFromAccount && investment.accountId && investment.totalContributed > 0) {
+      const now = new Date().toISOString();
+      await repo.recordInvestmentMovement({
+        id: createId('mov'),
+        investmentId: investment.id,
+        type: 'contribution',
+        date: getCurrentIsoDate(),
+        quantity: investment.quantity > 0 ? investment.quantity : undefined,
+        unitPrice: investment.averageCost > 0 ? investment.averageCost : undefined,
+        grossAmount: investment.totalContributed,
+        feeAmount: 0,
+        taxAmount: 0,
+        netAmount: investment.totalContributed,
+        linkedAccountId: investment.accountId,
+        notes: 'Aplicação inicial',
+        createdAt: now,
+        updatedAt: now,
+      });
+      // Garante que o valor de mercado permaneça exatamente o informado pelo usuário
+      await repo.updateInvestmentMarketValue(investment.id, investment.currentMarketValue, now);
+    }
+
+    await get().refreshData();
+    get().pushToast('success', 'Investimento salvo na carteira.');
+  },
+
+  deleteInvestment: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteInvestment(id);
+    await get().refreshData();
+    get().pushToast('success', 'Investimento removido.');
+  },
+
+  updateInvestmentValuation: async (investmentId, newMarketValue) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.updateInvestmentMarketValue(investmentId, newMarketValue);
+    await get().refreshData();
+    get().pushToast('success', 'Valor atual atualizado.');
+  },
+
+  recordInvestmentMovement: async (movement, options) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.recordInvestmentMovement(movement, options);
+    await get().refreshData();
+    get().pushToast('success', 'Movimentação de investimento registrada.');
+  },
+
+  deleteInvestmentMovement: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteInvestmentMovement(id);
+    await get().refreshData();
+    get().pushToast('success', 'Movimentação removida.');
+  },
+
+  saveSimulationScenario: async (scenario) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertSimulationScenario(scenario);
+    await get().refreshData();
+    get().pushToast('success', `Cenário "${scenario.name}" salvo.`);
+  },
+
+  deleteSimulationScenario: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteSimulationScenario(id);
+    await get().refreshData();
+    get().pushToast('success', 'Cenário removido.');
+  },
+
+  saveMilestone: async (milestone) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertMilestone(milestone);
+    await get().refreshData();
+    get().pushToast('success', 'Marco patrimonial salvo.');
+  },
+
+  deleteMilestone: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteMilestone(id);
+    await get().refreshData();
+    get().pushToast('success', 'Marco removido.');
+  },
+
+  sendToHp12c: (payload) => set({ hp12cTransferPayload: payload }),
+  clearHp12cTransfer: () => set({ hp12cTransferPayload: null }),
+
+  completeQuickOnboarding: async (params) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    const now = new Date().toISOString();
+    const today = getCurrentIsoDate();
+    const checkingId = createId('acc');
+
+    await repo.upsertAccount({
+      id: checkingId,
+      name: 'Conta do Dia a Dia',
+      type: 'checking',
+      purpose: 'operational',
+      initialBalance: params.operationalBalance,
+      color: '#3B82F6',
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await repo.upsertAccount({
+      id: createId('acc'),
+      name: 'Reserva de Emergência',
+      type: 'savings',
+      purpose: 'emergency_reserve',
+      initialBalance: params.emergencyReserveBalance,
+      color: '#06B6D4',
+      archived: false,
+      notes: 'Separada do dinheiro de longo prazo.',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await repo.upsertAccount({
+      id: createId('acc'),
+      name: 'Investimentos Longo Prazo',
+      type: 'brokerage',
+      purpose: 'retirement',
+      initialBalance: 0,
+      color: '#10B981',
+      archived: false,
+      notes: 'Patrimônio focado em independência financeira.',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    if (params.monthlyNetIncome > 0) {
+      await repo.upsertRecurrence({
+        id: createId('rec'),
+        description: 'Renda mensal principal',
+        type: 'income',
+        amount: params.monthlyNetIncome,
+        frequency: 'monthly',
+        dayOfMonth: 5,
+        accountId: checkingId,
+        categoryId: 'cat-inc-salary',
+        startDate: today,
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    if (params.monthlyEssentialExpenses > 0) {
+      await repo.upsertRecurrence({
+        id: createId('rec'),
+        description: 'Despesas essenciais estimadas',
+        type: 'expense',
+        amount: params.monthlyEssentialExpenses,
+        frequency: 'monthly',
+        dayOfMonth: 10,
+        accountId: checkingId,
+        categoryId: 'cat-exp-housing',
+        startDate: today,
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    await repo.updateSettings({
+      displayName: params.displayName || 'Usuário',
+      emergencyReserveMonths: params.emergencyReserveMonths,
+      desiredRetirementMonthlyIncome: params.desiredRetirementMonthlyIncome,
+    });
+
+    await get().refreshData();
+    get().pushToast('success', 'Pronto! Seu espaço financeiro foi configurado em menos de 1 minuto.');
+  },
+
+  saveMonthlySnapshot: async (snapshot) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.upsertMonthlySnapshot(snapshot);
+    await get().refreshData();
+    get().pushToast('success', `Fechamento patrimonial de ${snapshot.month} salvo.`);
+  },
+
+  deleteMonthlySnapshot: async (id) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.deleteMonthlySnapshot(id);
+    await get().refreshData();
+    get().pushToast('success', 'Fechamento mensal removido.');
+  },
+
+  syncSnapshotNow: async (month = getCurrentMonth()) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.syncCurrentMonthSnapshot(month);
+    await get().refreshData();
+    get().pushToast('success', `Fechamento de ${month} recalculado.`);
+  },
+
+  exportBackup: async () => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    return repo.exportBackup();
+  },
+
+  importBackup: async (backup) => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.importBackup(backup);
+    await get().refreshData();
+    get().pushToast('success', 'Backup importado com sucesso.');
+  },
+
+  resetDemoData: async () => {
+    const repo = getFinanceRepository(get().workspaceMode);
+    await repo.resetDemoData();
+    await get().refreshData();
+    get().pushToast('success', 'Dados de demonstração restaurados para 12 meses.');
+  },
+}));
