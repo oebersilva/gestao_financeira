@@ -10,6 +10,7 @@ import {
   mapSnapshotToRow,
   mapTransactionFromRow,
   mapTransactionToRow,
+  SUPABASE_TABLES,
   toDeterministicUuid,
 } from '../repositories/supabaseSync';
 import type { Account, Debt, Investment, MonthlySnapshot, Transaction } from '@/domain/types';
@@ -19,6 +20,17 @@ const UUID_V4_OR_VALID =
 const USER_A = '11111111-1111-4111-8111-111111111111';
 const USER_B = '22222222-2222-4222-8222-222222222222';
 const NOW = '2026-12-20T12:00:00.000Z';
+
+describe('SUPABASE_TABLES', () => {
+  it('usa prefixo descritivo gestao_fin_ em todas as 13 tabelas', () => {
+    const tableNames = Object.values(SUPABASE_TABLES);
+    expect(tableNames).toHaveLength(13);
+    for (const name of tableNames) {
+      expect(name.startsWith('gestao_fin_')).toBe(true);
+      expect(name.length).toBeLessThanOrEqual(63);
+    }
+  });
+});
 
 describe('toDeterministicUuid', () => {
   it('gera UUID válido e determinístico para o mesmo ID e namespace', () => {

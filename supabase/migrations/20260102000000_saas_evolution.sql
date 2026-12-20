@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Personal Finance Intelligence (PFI) — Evolução SaaS Multi-Tenant
 -- Adiciona soft-delete (deleted_at) + índices de sync incremental nas 13 tabelas,
--- tabela subscriptions (billing Stripe/Asaas) e tabela audit_logs (LGPD).
+-- tabela gestao_fin_subscriptions (billing Stripe/Asaas) e gestao_fin_audit_logs (LGPD).
 -- Idempotente: pode ser executada múltiplas vezes sem erros.
 -- =============================================================================
 
@@ -11,19 +11,19 @@ DECLARE
   tbl TEXT;
 BEGIN
   FOREACH tbl IN ARRAY ARRAY[
-    'user_settings',
-    'accounts',
-    'credit_cards',
-    'categories',
-    'recurrences',
-    'debts',
-    'transactions',
-    'debt_installments',
-    'investments',
-    'investment_movements',
-    'milestones',
-    'simulation_scenarios',
-    'monthly_snapshots'
+    'gestao_fin_user_settings',
+    'gestao_fin_accounts',
+    'gestao_fin_credit_cards',
+    'gestao_fin_categories',
+    'gestao_fin_recurrences',
+    'gestao_fin_debts',
+    'gestao_fin_transactions',
+    'gestao_fin_debt_installments',
+    'gestao_fin_investments',
+    'gestao_fin_investment_movements',
+    'gestao_fin_milestones',
+    'gestao_fin_simulation_scenarios',
+    'gestao_fin_monthly_snapshots'
   ]
   LOOP
     EXECUTE format(
@@ -39,7 +39,7 @@ END;
 $$;
 
 -- 2. Assinaturas SaaS (leitura pelo próprio usuário; escrita restrita a webhooks service_role)
-CREATE TABLE IF NOT EXISTS public.subscriptions (
+CREATE TABLE IF NOT EXISTS public.gestao_fin_subscriptions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   plan TEXT NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'pro', 'wealth')),
@@ -55,23 +55,25 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
   UNIQUE (user_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_subscriptions_provider_sub ON public.subscriptions(provider, provider_subscription_id);
+COMMENT ON TABLE public.gestao_fin_subscriptions IS 'Gestão Financeira (PFI) — Planos e assinaturas SaaS por usuário';
 
-DROP TRIGGER IF EXISTS trg_subscriptions_updated_at ON public.subscriptions;
-CREATE TRIGGER trg_subscriptions_updated_at
-  BEFORE UPDATE ON public.subscriptions
-  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+CREATE INDEX IF NOT EXISTS idx_gestao_fin_subs_provider_sub ON public.gestao_fin_subscriptions(provider, provider_subscription_id);
 
-ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
+DROP TRIGGER IF EXISTS trg_gestao_fin_subscriptions_updated_at ON public.gestao_fin_subscriptions;
+CREATE TRIGGER trg_gestao_fin_subscriptions_updated_at
+  BEFORE UPDATE ON public.gestao_fin_subscriptions
+  FOR EACH ROW EXECUTE FUNCTION public.gestao_fin_set_updated_at();
 
-DROP POLICY IF EXISTS subscriptions_select_own ON public.subscriptions;
-CREATE POLICY subscriptions_select_own
-  ON public.subscriptions
+ALTER TABLE public.gestao_fin_subscriptions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS gestao_fin_subscriptions_select_own ON public.gestao_fin_subscriptions;
+CREATE POLICY gestao_fin_subscriptions_select_own
+  ON public.gestao_fin_subscriptions
   FOR SELECT
   USING (auth.uid() = user_id);
 
 -- 3. Logs de auditoria e conformidade LGPD
-CREATE TABLE IF NOT EXISTS public.audit_logs (
+CREATE TABLE IF NOT EXISTS public.gestao_fin_audit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   action TEXT NOT NULL,
@@ -81,18 +83,21 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_audit_logs_user_created ON public.audit_logs(user_id, created_at DESC);
+COMMENT ON TABLE public.gestao_fin_audit_logs IS 'Gestão Financeira (PFI) — Logs de auditoria e conformidade LGPD';
 
-ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS idx_gestao_fin_audit_user_created ON public.gestao_fin_audit_logs(user_id, created_at DESC);
 
-DROP POLICY IF EXISTS audit_logs_select_own ON public.audit_logs;
-CREATE POLICY audit_logs_select_own
-  ON public.audit_logs
+ALTER TABLE public.gestao_fin_audit_logs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS gestao_fin_audit_logs_select_own ON public.gestao_fin_audit_logs;
+CREATE POLICY gestao_fin_audit_logs_select_own
+  ON public.gestao_fin_audit_logs
   FOR SELECT
   USING (auth.uid() = user_id);
 
-DROP POLICY IF EXISTS audit_logs_insert_own ON public.audit_logs;
-CREATE POLICY audit_logs_insert_own
-  ON public.audit_logs
+DROP POLICY IF EXISTS gestao_fin_audit_logs_insert_own ON public.gestao_fin_audit_logs;
+CREATE POLICY gestao_fin_audit_logs_insert_own
+  ON public.gestao_fin_audit_logs
   FOR INSERT
   WITH CHECK (auth.uid() = user_id);
+

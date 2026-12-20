@@ -20,6 +20,26 @@ import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /**
+ * Nomes oficiais das tabelas no Supabase com prefixo descritivo `gestao_fin_`
+ * para evitar colisões quando o projeto compartilha o mesmo banco com outros sistemas.
+ */
+export const SUPABASE_TABLES = {
+  userSettings: 'gestao_fin_user_settings',
+  accounts: 'gestao_fin_accounts',
+  categories: 'gestao_fin_categories',
+  creditCards: 'gestao_fin_credit_cards',
+  recurrences: 'gestao_fin_recurrences',
+  debts: 'gestao_fin_debts',
+  transactions: 'gestao_fin_transactions',
+  debtInstallments: 'gestao_fin_debt_installments',
+  investments: 'gestao_fin_investments',
+  investmentMovements: 'gestao_fin_investment_movements',
+  milestones: 'gestao_fin_milestones',
+  simulationScenarios: 'gestao_fin_simulation_scenarios',
+  monthlySnapshots: 'gestao_fin_monthly_snapshots',
+} as const;
+
+/**
  * Hash FNV-1a de 32 bits (determinístico, síncrono, sem dependência de WebCrypto)
  * usado para gerar 128 bits consistentes a partir de chaves string locais.
  */
@@ -821,9 +841,9 @@ export async function checkSupabaseSchemaReady(): Promise<SchemaReadinessResult>
   if (!client) {
     return { configured: false, ready: false, message: 'Cliente Supabase indisponível.' };
   }
-  const { error } = await client.from('user_settings').select('id').limit(1);
+  const { error } = await client.from(SUPABASE_TABLES.userSettings).select('id').limit(1);
   if (error) {
-    const formatted = formatSupabaseError(error, 'user_settings');
+    const formatted = formatSupabaseError(error, SUPABASE_TABLES.userSettings);
     return { configured: true, ready: false, message: formatted.message };
   }
   return { configured: true, ready: true, message: 'Banco remoto pronto para sincronização.' };
@@ -877,55 +897,59 @@ export async function pushWorkspaceToSupabase(
   );
 
   // Ordem estrita de dependência de FKs
-  await upsertInBatches('user_settings', [mapSettingsToRow(data.settings, userId)], 'user_id');
   await upsertInBatches(
-    'accounts',
+    SUPABASE_TABLES.userSettings,
+    [mapSettingsToRow(data.settings, userId)],
+    'user_id',
+  );
+  await upsertInBatches(
+    SUPABASE_TABLES.accounts,
     data.accounts.map((a) => mapAccountToRow(a, userId)),
   );
   await upsertInBatches(
-    'categories',
+    SUPABASE_TABLES.categories,
     data.categories.map((c) => mapCategoryToRow(c, userId)),
   );
   await upsertInBatches(
-    'credit_cards',
+    SUPABASE_TABLES.creditCards,
     validCards.map((c) => mapCreditCardToRow(c, userId)),
   );
   await upsertInBatches(
-    'recurrences',
+    SUPABASE_TABLES.recurrences,
     validRecurrences.map((r) => mapRecurrenceToRow(r, userId)),
   );
   await upsertInBatches(
-    'debts',
+    SUPABASE_TABLES.debts,
     data.debts.map((d) => mapDebtToRow(d, userId)),
   );
   await upsertInBatches(
-    'transactions',
+    SUPABASE_TABLES.transactions,
     validTxs.map((t) =>
       mapTransactionToRow(t, userId, { accountIds, cardIds, categoryIds, recurrenceIds }),
     ),
   );
   await upsertInBatches(
-    'debt_installments',
+    SUPABASE_TABLES.debtInstallments,
     validInstallments.map((i) => mapDebtInstallmentToRow(i, userId, txIds)),
   );
   await upsertInBatches(
-    'investments',
+    SUPABASE_TABLES.investments,
     data.investments.map((inv) => mapInvestmentToRow(inv, userId, accountIds)),
   );
   await upsertInBatches(
-    'investment_movements',
+    SUPABASE_TABLES.investmentMovements,
     validInvMovements.map((m) => mapInvestmentMovementToRow(m, userId, accountIds, txIds)),
   );
   await upsertInBatches(
-    'milestones',
+    SUPABASE_TABLES.milestones,
     data.milestones.map((m) => mapMilestoneToRow(m, userId)),
   );
   await upsertInBatches(
-    'simulation_scenarios',
+    SUPABASE_TABLES.simulationScenarios,
     data.simulationScenarios.map((s) => mapScenarioToRow(s, userId)),
   );
   await upsertInBatches(
-    'monthly_snapshots',
+    SUPABASE_TABLES.monthlySnapshots,
     data.monthlySnapshots.map((ms) => mapSnapshotToRow(ms, userId)),
     'user_id,month',
   );
@@ -976,19 +1000,19 @@ export async function pullWorkspaceFromSupabase(userId: string): Promise<{
     scenarioRows,
     snapshotRows,
   ] = await Promise.all([
-    fetchActiveRows('user_settings', userId),
-    fetchActiveRows('accounts', userId),
-    fetchActiveRows('categories', userId),
-    fetchActiveRows('credit_cards', userId),
-    fetchActiveRows('recurrences', userId),
-    fetchActiveRows('debts', userId),
-    fetchActiveRows('transactions', userId),
-    fetchActiveRows('debt_installments', userId),
-    fetchActiveRows('investments', userId),
-    fetchActiveRows('investment_movements', userId),
-    fetchActiveRows('milestones', userId),
-    fetchActiveRows('simulation_scenarios', userId),
-    fetchActiveRows('monthly_snapshots', userId),
+    fetchActiveRows(SUPABASE_TABLES.userSettings, userId),
+    fetchActiveRows(SUPABASE_TABLES.accounts, userId),
+    fetchActiveRows(SUPABASE_TABLES.categories, userId),
+    fetchActiveRows(SUPABASE_TABLES.creditCards, userId),
+    fetchActiveRows(SUPABASE_TABLES.recurrences, userId),
+    fetchActiveRows(SUPABASE_TABLES.debts, userId),
+    fetchActiveRows(SUPABASE_TABLES.transactions, userId),
+    fetchActiveRows(SUPABASE_TABLES.debtInstallments, userId),
+    fetchActiveRows(SUPABASE_TABLES.investments, userId),
+    fetchActiveRows(SUPABASE_TABLES.investmentMovements, userId),
+    fetchActiveRows(SUPABASE_TABLES.milestones, userId),
+    fetchActiveRows(SUPABASE_TABLES.simulationScenarios, userId),
+    fetchActiveRows(SUPABASE_TABLES.monthlySnapshots, userId),
   ]);
 
   const settings = settingsRows[0]
