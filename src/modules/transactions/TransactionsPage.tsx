@@ -280,7 +280,7 @@ export function TransactionsPage() {
               </button>
             </>
           )}
-          {(activeTab === 'ledger' || activeTab === 'payables') && (
+          {activeTab === 'ledger' && (
             <button
               type="button"
               onClick={() => openQuickTxModal({ defaultType: 'expense' })}
@@ -289,6 +289,30 @@ export function TransactionsPage() {
               <Plus className="h-4 w-4" />
               Novo Lançamento
             </button>
+          )}
+          {activeTab === 'payables' && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  openQuickTxModal({ defaultType: 'income', defaultStatus: 'pending' })
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[12px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                A Receber
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openQuickTxModal({ defaultType: 'expense', defaultStatus: 'pending' })
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-[12px] font-semibold text-white hover:bg-rose-500"
+              >
+                <Plus className="h-4 w-4" />
+                Nova Conta a Pagar
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -647,8 +671,8 @@ export function TransactionsPage() {
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-semibold text-[13px] tabular-nums text-rose-500">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-semibold text-[13px] tabular-nums text-rose-500 mr-1">
                           {formatBRL(tx.amount)}
                         </span>
                         <button
@@ -657,6 +681,24 @@ export function TransactionsPage() {
                           className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
                         >
                           Liquidar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openQuickTxModal({ editingTx: tx })}
+                          title="Editar"
+                          className="rounded-lg p-1.5 text-app-text-muted hover:bg-app-surface-hover hover:text-app-text"
+                        >
+                          <PencilLine className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDelete({ kind: 'tx', id: tx.id, label: tx.description })
+                          }
+                          title="Excluir"
+                          className="rounded-lg p-1.5 text-app-text-muted hover:bg-rose-500/12 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
@@ -692,8 +734,8 @@ export function TransactionsPage() {
                           Previsto: {formatDateBR(due)}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-semibold text-[13px] tabular-nums text-emerald-500">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-semibold text-[13px] tabular-nums text-emerald-500 mr-1">
                           {formatBRL(tx.amount)}
                         </span>
                         <button
@@ -702,6 +744,24 @@ export function TransactionsPage() {
                           className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
                         >
                           Receber
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openQuickTxModal({ editingTx: tx })}
+                          title="Editar"
+                          className="rounded-lg p-1.5 text-app-text-muted hover:bg-app-surface-hover hover:text-app-text"
+                        >
+                          <PencilLine className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDelete({ kind: 'tx', id: tx.id, label: tx.description })
+                          }
+                          title="Excluir"
+                          className="rounded-lg p-1.5 text-app-text-muted hover:bg-rose-500/12 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>

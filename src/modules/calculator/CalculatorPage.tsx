@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Calculator, TrendingUp } from 'lucide-react';
 import { cn } from '@/utils/id';
 import { Hp12cView } from './Hp12cView';
@@ -7,7 +8,9 @@ import { InvestmentSimulatorView } from './InvestmentSimulatorView';
 type CalcTab = 'simulator' | 'hp12c';
 
 export function CalculatorPage() {
-  const [activeTab, setActiveTab] = useState<CalcTab>('simulator');
+  const [searchParams] = useSearchParams();
+  const initialTool = searchParams.get('tool') === 'hp12c' ? 'hp12c' : 'simulator';
+  const [activeTab, setActiveTab] = useState<CalcTab>(initialTool);
 
   return (
     <div className="space-y-5">

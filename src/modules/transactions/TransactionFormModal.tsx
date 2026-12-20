@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Plus, Repeat } from 'lucide-react';
 import {
+  RECURRENCE_FREQUENCY_LABELS,
   TRANSACTION_STATUS_LABELS,
   TRANSACTION_TYPE_LABELS,
 } from '@/domain/defaults';
-import { transactionInputSchema } from '@/domain/schemas';
+import { categoryInputSchema, transactionInputSchema } from '@/domain/schemas';
 import type {
+  RecurrenceFrequency,
   Transaction,
   TransactionStatus,
   TransactionType,
@@ -27,6 +29,7 @@ interface TransactionFormModalProps {
   open: boolean;
   onClose: () => void;
   defaultType?: TransactionType;
+  defaultStatus?: TransactionStatus;
   defaultCardId?: string;
   defaultInvoiceMonth?: string;
   defaultDestinationAccountId?: string;
@@ -38,6 +41,7 @@ export function TransactionFormModal({
   open,
   onClose,
   defaultType = 'expense',
+  defaultStatus = 'paid',
   defaultCardId,
   defaultInvoiceMonth,
   defaultDestinationAccountId,
@@ -51,11 +55,13 @@ export function TransactionFormModal({
   const categories = useMemo(() => rawCategories.filter((c) => !c.archived), [rawCategories]);
   const cards = useMemo(() => rawCards.filter((c) => !c.archived), [rawCards]);
   const saveTransaction = useAppStore((s) => s.saveTransaction);
+  const saveCategory = useAppStore((s) => s.saveCategory);
+  const saveRecurrence = useAppStore((s) => s.saveRecurrence);
   const bulkImportTransactions = useAppStore((s) => s.bulkImportTransactions);
 
   const [type, setType] = useState<TransactionType>(defaultType);
   const [description, setDescription] = useState('');
-  const [status, setStatus] = useState<TransactionStatus>('paid');
+  const [status, setStatus] = useState<TransactionStatus>(defaultStatus);
   const [amount, setAmount] = useState(0);
   const [useGrossBreakdown, setUseGrossBreakdown] = useState(false);
   const [grossAmount, setGrossAmount] = useState(0);
@@ -71,6 +77,14 @@ export function TransactionFormModal({
   const [categoryId, setCategoryId] = useState('');
   const [notes, setNotes] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  // Criação rápida de categoria inline
+  const [newCatOpen, setNewCatOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatEssential, setNewCatEssential] = useState(true);
+  // Recorrência rápida inline
+  const [repeatMonthly, setRepeatMonthly] = useState(false);
+  const [repeatFrequency, setRepeatFrequency] = useState<RecurrenceFrequency>('monthly');
+  const [repeatDay, setRepeatDay] = useState<number>(new Date().getDate());
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -83,6 +97,11 @@ export function TransactionFormModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setNewCatOpen(false);
+    setNewCatName('');
+    setNewCatEssential(true);
+    setRepeatMonthly(false);
+    setRepeatFrequency('monthly');
     if (editingTx) {
       setType(editingTx.type);
       setDescription(editingTx.description);
@@ -111,16 +130,18 @@ export function TransactionFormModal({
           Boolean(editingTx.notes),
       );
     } else {
+      const today = getCurrentIsoDate();
       setType(defaultType);
       setDescription(defaultDescription ?? '');
-      setStatus('paid');
+      setStatus(defaultStatus);
       setAmount(0);
       setUseGrossBreakdown(false);
       setGrossAmount(0);
       setTaxAmount(0);
       setProvisionAmount(0);
-      setDate(getCurrentIsoDate());
-      setDueDate('');
+      setDate(today);
+      setDueDate(defaultStatus === 'pending' || defaultStatus === 'scheduled' ? today : '');
+      setRepeatDay(Number(today.slice(8, 10)) || 10);
       const defaultOpAcc =
         accounts.find((a) => a.purpose === 'operational') ?? accounts[0];
       setAccountId(defaultOpAcc?.id ?? '');
@@ -144,6 +165,7 @@ export function TransactionFormModal({
     open,
     editingTx,
     defaultType,
+    defaultStatus,
     defaultCardId,
     defaultInvoiceMonth,
     defaultDestinationAccountId,
@@ -164,6 +186,37 @@ export function TransactionFormModal({
   const computedNetIncome = Math.max(0, roundMoney(grossAmount - taxAmount - provisionAmount));
   const effectiveAmount = type === 'income' && useGrossBreakdown ? computedNetIncome : amount;
   const selectedCard = cards.find((c) => c.id === creditCardId);
+
+  const handleCreateQuickCategory = async () => {
+    const catType = type === 'income' ? 'income' : 'expense';
+    const parsed = categoryInputSchema.safeParse({
+      name: newCatName.trim(),
+      type: catType,
+      isEssential: catType === 'expense' ? newCatEssential : false,
+      isTax: false,
+      isProvision: false,
+      color: catType === 'income' ? '#10B981' : '#0EA5E9',
+      icon: 'Tag',
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? 'Informe um nome válido para a categoria.');
+      return;
+    }
+    const now = new Date().toISOString();
+    const id = createId('cat');
+    await saveCategory({
+      id,
+      ...parsed.data,
+      isSystem: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    setCategoryId(id);
+    setNewCatName('');
+    setNewCatOpen(false);
+    setError(null);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -252,10 +305,49 @@ export function TransactionFormModal({
     setSaving(true);
     try {
       const now = new Date().toISOString();
+      const canCreateRecurrence =
+        (type === 'income' || type === 'expense') &&
+        !selectedCard &&
+        !editingTx?.recurrenceId &&
+        repeatMonthly &&
+        Boolean(parsed.data.categoryId);
+
+      let linkedRecurrenceId = editingTx?.recurrenceId;
+      if (canCreateRecurrence && parsed.data.categoryId) {
+        const recId = createId('rec');
+        const clampedDay = Math.min(31, Math.max(1, Math.round(repeatDay || Number((dueDate || date).slice(8, 10)) || 10)));
+        await saveRecurrence({
+          id: recId,
+          description: parsed.data.description,
+          type: type === 'income' ? 'income' : 'expense',
+          amount: parsed.data.amount,
+          grossAmount: parsed.data.grossAmount,
+          taxAmount: parsed.data.taxAmount,
+          provisionAmount: parsed.data.provisionAmount,
+          frequency: repeatFrequency,
+          dayOfMonth: clampedDay,
+          accountId: parsed.data.accountId,
+          categoryId: parsed.data.categoryId,
+          startDate: parsed.data.dueDate ?? parsed.data.date,
+          active: true,
+          notes: parsed.data.notes,
+          createdAt: now,
+          updatedAt: now,
+        });
+        linkedRecurrenceId = recId;
+      }
+
       await saveTransaction({
         id: editingTx?.id ?? createId('tx'),
         ...parsed.data,
-        recurrenceId: editingTx?.recurrenceId,
+        dueDate:
+          parsed.data.dueDate ??
+          (parsed.data.status === 'pending' || parsed.data.status === 'scheduled'
+            ? parsed.data.date
+            : undefined),
+        competenceMonth:
+          resolvedInvoiceMonth ?? (parsed.data.dueDate ?? parsed.data.date).slice(0, 7),
+        recurrenceId: linkedRecurrenceId,
         debtInstallmentId: editingTx?.debtInstallmentId,
         importHash: editingTx?.importHash,
         createdAt: editingTx?.createdAt ?? now,
@@ -379,10 +471,20 @@ export function TransactionFormModal({
           </div>
 
           {(type === 'income' || type === 'expense') && (
-            <div>
-              <label className="block text-[12px] font-medium text-app-text-muted mb-1">
-                Categoria *
-              </label>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-[12px] font-medium text-app-text-muted">
+                  Categoria *
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setNewCatOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                >
+                  <Plus className="h-3 w-3" />
+                  {newCatOpen ? 'Cancelar' : 'Nova categoria'}
+                </button>
+              </div>
               <select
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
@@ -395,6 +497,40 @@ export function TransactionFormModal({
                   </option>
                 ))}
               </select>
+
+              {newCatOpen && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5 space-y-2">
+                  <input
+                    type="text"
+                    value={newCatName}
+                    onChange={(e) => setNewCatName(e.target.value)}
+                    placeholder="Ex.: Telefone, Pets, Academia..."
+                    className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12.5px] focus:border-emerald-500 focus:outline-none"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    {type === 'expense' ? (
+                      <label className="inline-flex items-center gap-1.5 text-[11.5px] text-app-text-muted cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={newCatEssential}
+                          onChange={(e) => setNewCatEssential(e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        Conta essencial
+                      </label>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateQuickCategory()}
+                      className="rounded-lg bg-emerald-600 px-3 py-1 text-[11.5px] font-semibold text-white hover:bg-emerald-500"
+                    >
+                      Criar e usar
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -472,6 +608,118 @@ export function TransactionFormModal({
                     </option>
                   ))}
               </select>
+            </div>
+          )}
+
+          {/* Status rápido e vencimento SEMPRE visíveis para contas do dia a dia */}
+          {(type === 'expense' || type === 'income') && !selectedCard && (
+            <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-app-border bg-app-surface-2/60 p-3">
+              <div>
+                <span className="block text-[11.5px] font-medium text-app-text-muted mb-1.5">
+                  Situação
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setStatus('paid')}
+                    className={cn(
+                      'rounded-lg border py-1.5 text-[11.5px] font-semibold transition-colors',
+                      status === 'paid'
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'border-app-border text-app-text-muted hover:bg-app-surface-hover',
+                    )}
+                  >
+                    {type === 'expense' ? 'Já paguei' : 'Já recebi'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatus('pending');
+                      if (!dueDate) setDueDate(date);
+                    }}
+                    className={cn(
+                      'rounded-lg border py-1.5 text-[11.5px] font-semibold transition-colors',
+                      status === 'pending' || status === 'scheduled'
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'border-app-border text-app-text-muted hover:bg-app-surface-hover',
+                    )}
+                  >
+                    {type === 'expense' ? 'A pagar' : 'A receber'}
+                  </button>
+                </div>
+              </div>
+              {(status === 'pending' || status === 'scheduled') && (
+                <div>
+                  <label className="block text-[11.5px] font-medium text-app-text-muted mb-1.5">
+                    Data de vencimento
+                  </label>
+                  <input
+                    type="date"
+                    value={dueDate || date}
+                    onChange={(e) => {
+                      setDueDate(e.target.value);
+                      const d = Number(e.target.value.slice(8, 10));
+                      if (d >= 1 && d <= 31) setRepeatDay(d);
+                    }}
+                    className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12.5px] tabular-nums"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Opção de recorrência inline */}
+          {(type === 'expense' || type === 'income') && !selectedCard && !editingTx?.recurrenceId && (
+            <div className="sm:col-span-2 rounded-xl border border-app-border bg-app-surface-2/40 px-3 py-2.5 space-y-2.5">
+              <label className="flex items-center gap-2 text-[12.5px] font-medium text-app-text cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={repeatMonthly}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRepeatMonthly(checked);
+                    if (checked) {
+                      const d = Number((dueDate || date).slice(8, 10));
+                      if (d >= 1 && d <= 31) setRepeatDay(d);
+                    }
+                  }}
+                  className="accent-emerald-600"
+                />
+                <Repeat className="h-3.5 w-3.5 text-emerald-500" />
+                <span>Repetir todo mês (conta fixa / recorrente)</span>
+              </label>
+
+              {repeatMonthly && (
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div>
+                    <label className="block text-[11px] text-app-text-muted mb-1">Frequência</label>
+                    <select
+                      value={repeatFrequency}
+                      onChange={(e) => setRepeatFrequency(e.target.value as RecurrenceFrequency)}
+                      className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px]"
+                    >
+                      {Object.entries(RECURRENCE_FREQUENCY_LABELS).map(([k, label]) => (
+                        <option key={k} value={k}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-app-text-muted mb-1">
+                      Dia de vencimento
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={repeatDay}
+                      onChange={(e) => setRepeatDay(Number(e.target.value))}
+                      className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px] tabular-nums"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

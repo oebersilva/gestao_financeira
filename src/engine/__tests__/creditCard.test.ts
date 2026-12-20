@@ -132,4 +132,52 @@ describe('engine/creditCard', () => {
     expect(summary.isPaid).toBe(true);
     expect(summary.remainingAmount).toBe(0);
   });
+
+  it('suporta fatura resumida sem detalhamento de compras e quita sem duplicar despesa', () => {
+    const summaryInvoiceTx: Transaction = {
+      id: 'tx-card-summary-card-1-2026-12',
+      description: 'Fatura resumida — Card Main (dez/26)',
+      type: 'expense',
+      status: 'paid',
+      amount: 2450.75,
+      date: '2026-12-19',
+      accountId: 'acc-1',
+      creditCardId: 'card-1',
+      invoiceMonth: '2026-12',
+      competenceMonth: '2026-12',
+      categoryId: 'cat-exp-other',
+      tags: ['fatura_resumida'],
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    const beforePay = computeCardInvoiceSummary(card, [summaryInvoiceTx], '2026-12');
+    expect(beforePay.invoiceTotal).toBe(2450.75);
+    expect(beforePay.remainingAmount).toBe(2450.75);
+    expect(beforePay.usedLimitTotal).toBe(2450.75);
+    expect(beforePay.isPaid).toBe(false);
+    expect(computeTotalOpenCardLiability([card], [summaryInvoiceTx])).toBe(2450.75);
+
+    const payment: Transaction = {
+      id: 'tx-pay-dec',
+      description: 'Pagamento fatura Card Main (dez/26)',
+      type: 'card_payment',
+      status: 'paid',
+      amount: 2450.75,
+      date: '2026-12-28',
+      paidAt: '2026-12-28',
+      accountId: 'acc-1',
+      creditCardId: 'card-1',
+      invoiceMonth: '2026-12',
+      competenceMonth: '2026-12',
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    const afterPay = computeCardInvoiceSummary(card, [summaryInvoiceTx, payment], '2026-12');
+    expect(afterPay.isPaid).toBe(true);
+    expect(afterPay.remainingAmount).toBe(0);
+    expect(afterPay.usedLimitTotal).toBe(0);
+    expect(computeTotalOpenCardLiability([card], [summaryInvoiceTx, payment])).toBe(0);
+  });
 });

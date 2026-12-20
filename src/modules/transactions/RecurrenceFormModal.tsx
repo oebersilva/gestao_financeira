@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { RECURRENCE_FREQUENCY_LABELS } from '@/domain/defaults';
-import { recurrenceInputSchema } from '@/domain/schemas';
+import { categoryInputSchema, recurrenceInputSchema } from '@/domain/schemas';
 import type { Recurrence, RecurrenceFrequency } from '@/domain/types';
-import { getCurrentIsoDate } from '@/engine';
+import { getCurrentIsoDate, getCurrentMonth } from '@/engine';
 import { useAppStore } from '@/stores/useAppStore';
 import { createId } from '@/utils/id';
 import { Modal } from '@/components/ui/Modal';
@@ -24,6 +25,8 @@ export function RecurrenceFormModal({
   const accounts = useMemo(() => rawAccounts.filter((a) => !a.archived), [rawAccounts]);
   const categories = useMemo(() => rawCategories.filter((c) => !c.archived), [rawCategories]);
   const saveRecurrence = useAppStore((s) => s.saveRecurrence);
+  const saveCategory = useAppStore((s) => s.saveCategory);
+  const saveTransaction = useAppStore((s) => s.saveTransaction);
 
   const [description, setDescription] = useState('');
   const [type, setType] = useState<'income' | 'expense'>('expense');
@@ -35,6 +38,10 @@ export function RecurrenceFormModal({
   const [startDate, setStartDate] = useState(getCurrentIsoDate());
   const [endDate, setEndDate] = useState('');
   const [active, setActive] = useState(true);
+  const [createCurrentMonthPending, setCreateCurrentMonthPending] = useState(true);
+  const [newCatOpen, setNewCatOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatEssential, setNewCatEssential] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -43,6 +50,10 @@ export function RecurrenceFormModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setNewCatOpen(false);
+    setNewCatName('');
+    setNewCatEssential(true);
+    setCreateCurrentMonthPending(true);
     if (editingRecurrence) {
       setDescription(editingRecurrence.description);
       setType(editingRecurrence.type);
@@ -75,6 +86,36 @@ export function RecurrenceFormModal({
     }
   }, [type, open]);
 
+  const handleCreateQuickCategory = async () => {
+    const parsed = categoryInputSchema.safeParse({
+      name: newCatName.trim(),
+      type,
+      isEssential: type === 'expense' ? newCatEssential : false,
+      isTax: false,
+      isProvision: false,
+      color: type === 'income' ? '#10B981' : '#0EA5E9',
+      icon: 'Tag',
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? 'Informe um nome válido.');
+      return;
+    }
+    const now = new Date().toISOString();
+    const id = createId('cat');
+    await saveCategory({
+      id,
+      ...parsed.data,
+      isSystem: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    setCategoryId(id);
+    setNewCatName('');
+    setNewCatOpen(false);
+    setError(null);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -98,12 +139,35 @@ export function RecurrenceFormModal({
     setSaving(true);
     try {
       const now = new Date().toISOString();
+      const recId = editingRecurrence?.id ?? createId('rec');
       await saveRecurrence({
-        id: editingRecurrence?.id ?? createId('rec'),
+        id: recId,
         ...parsed.data,
         createdAt: editingRecurrence?.createdAt ?? now,
         updatedAt: now,
       });
+      if (!editingRecurrence && createCurrentMonthPending && parsed.data.active) {
+        const month = getCurrentMonth();
+        const [y, m] = month.split('-').map(Number);
+        const lastDay = new Date(y, m, 0).getDate();
+        const clampedDay = Math.min(lastDay, Math.max(1, parsed.data.dayOfMonth));
+        const dueIso = `${month}-${String(clampedDay).padStart(2, '0')}`;
+        await saveTransaction({
+          id: createId('tx'),
+          description: parsed.data.description,
+          type: parsed.data.type,
+          status: 'pending',
+          amount: parsed.data.amount,
+          date: dueIso,
+          dueDate: dueIso,
+          accountId: parsed.data.accountId,
+          categoryId: parsed.data.categoryId,
+          recurrenceId: recId,
+          competenceMonth: month,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao salvar recorrência.');
@@ -223,10 +287,20 @@ export function RecurrenceFormModal({
             </select>
           </div>
 
-          <div>
-            <label className="block text-[12px] font-medium text-app-text-muted mb-1">
-              Categoria *
-            </label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-[12px] font-medium text-app-text-muted">
+                Categoria *
+              </label>
+              <button
+                type="button"
+                onClick={() => setNewCatOpen((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+              >
+                <Plus className="h-3 w-3" />
+                {newCatOpen ? 'Cancelar' : 'Nova'}
+              </button>
+            </div>
             <select
               value={categoryId}
               onChange={(e) => setCategoryId(e.target.value)}
@@ -238,6 +312,39 @@ export function RecurrenceFormModal({
                 </option>
               ))}
             </select>
+            {newCatOpen && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5 space-y-2">
+                <input
+                  type="text"
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="Ex.: Telefone, Internet..."
+                  className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12.5px]"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  {type === 'expense' ? (
+                    <label className="inline-flex items-center gap-1.5 text-[11.5px] text-app-text-muted cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newCatEssential}
+                        onChange={(e) => setNewCatEssential(e.target.checked)}
+                        className="accent-emerald-600"
+                      />
+                      Essencial
+                    </label>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateQuickCategory()}
+                    className="rounded-lg bg-emerald-600 px-3 py-1 text-[11.5px] font-semibold text-white hover:bg-emerald-500"
+                  >
+                    Criar
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -265,15 +372,28 @@ export function RecurrenceFormModal({
           </div>
         </div>
 
-        <label className="flex items-center gap-2 text-[12.5px] text-app-text-muted cursor-pointer">
-          <input
-            type="checkbox"
-            checked={active}
-            onChange={(e) => setActive(e.target.checked)}
-            className="accent-emerald-600"
-          />
-          Recorrência ativa
-        </label>
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 text-[12.5px] text-app-text-muted cursor-pointer">
+            <input
+              type="checkbox"
+              checked={active}
+              onChange={(e) => setActive(e.target.checked)}
+              className="accent-emerald-600"
+            />
+            Recorrência ativa
+          </label>
+          {!editingRecurrence && (
+            <label className="flex items-center gap-2 text-[12.5px] text-app-text cursor-pointer">
+              <input
+                type="checkbox"
+                checked={createCurrentMonthPending}
+                onChange={(e) => setCreateCurrentMonthPending(e.target.checked)}
+                className="accent-emerald-600"
+              />
+              Já lançar este mês em Contas a {type === 'expense' ? 'Pagar' : 'Receber'}
+            </label>
+          )}
+        </div>
       </form>
     </Modal>
   );

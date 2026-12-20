@@ -153,8 +153,8 @@ export function InvestmentFormModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={editingInvestment ? 'Editar investimento' : 'Adicionar investimento'}
-      subtitle="Valores são sempre atualizados por você — nunca inventamos cotações ou rentabilidades."
+      title={editingInvestment ? 'Editar investimento' : 'Registrar dinheiro já aplicado'}
+      subtitle="Use esta tela para acompanhar o que você já investiu (Poupança, CDB, Tesouro, Ações...). Para projetar juros e valor futuro, use a aba Simular & Planejar."
       size="md"
       footer={
         <>

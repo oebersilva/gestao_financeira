@@ -63,6 +63,14 @@ export class DexieFinanceRepository implements FinanceRepository {
         }
         if (categoriesCount === 0) {
           await this.db.categories.bulkPut(DEFAULT_CATEGORIES.map((c) => ({ ...c })));
+        } else {
+          // Backfill apenas novas categorias padrão do sistema que ainda não existam
+          for (const cat of DEFAULT_CATEGORIES) {
+            const exists = await this.db.categories.get(cat.id);
+            if (!exists) {
+              await this.db.categories.put({ ...cat });
+            }
+          }
         }
         const milestonesCount = await this.db.milestones.count();
         if (milestonesCount === 0) {

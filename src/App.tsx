@@ -95,6 +95,9 @@ export function App() {
         open={quickTxModal.open}
         onClose={closeQuickTxModal}
         defaultType={quickTxModal.defaultType}
+        defaultStatus={quickTxModal.defaultStatus}
+        defaultCardId={quickTxModal.defaultCardId}
+        defaultInvoiceMonth={quickTxModal.defaultInvoiceMonth}
         defaultDestinationAccountId={quickTxModal.defaultDestinationAccountId}
         defaultDescription={quickTxModal.defaultDescription}
         editingTx={quickTxModal.editingTx}

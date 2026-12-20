@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
   TrendingUp,
@@ -12,6 +13,7 @@ import {
   PiggyBank,
   AlertCircle,
   Wallet,
+  Calculator,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -54,8 +56,9 @@ import { HelpTip } from '@/components/ui/HelpTip';
 import { InvestmentFormModal } from './InvestmentFormModal';
 import { InvestmentMovementModal } from './InvestmentMovementModal';
 import { UpdateValuationModal } from './UpdateValuationModal';
+import { InvestmentSimulatorView } from '@/modules/calculator/InvestmentSimulatorView';
 
-type InvTab = 'portfolio' | 'allocation' | 'movements' | 'liquidity';
+type InvTab = 'portfolio' | 'simulate' | 'allocation' | 'movements' | 'liquidity';
 type PurposeFilter = 'all' | WealthPurpose;
 
 const PURPOSE_BADGE: Record<WealthPurpose, 'emerald' | 'cyan' | 'violet'> = {
@@ -65,13 +68,25 @@ const PURPOSE_BADGE: Record<WealthPurpose, 'emerald' | 'cyan' | 'violet'> = {
 };
 
 export function InvestmentsPage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const data = useAppStore((s) => s.data);
   const theme = useAppStore((s) => s.theme);
   const deleteInvestment = useAppStore((s) => s.deleteInvestment);
   const deleteInvestmentMovement = useAppStore((s) => s.deleteInvestmentMovement);
 
-  const [activeTab, setActiveTab] = useState<InvTab>('portfolio');
+  const initialTabParam = searchParams.get('tab') as InvTab | null;
+  const [activeTab, setActiveTab] = useState<InvTab>(
+    initialTabParam && ['portfolio', 'simulate', 'allocation', 'movements', 'liquidity'].includes(initialTabParam)
+      ? initialTabParam
+      : 'portfolio',
+  );
   const [purposeFilter, setPurposeFilter] = useState<PurposeFilter>('all');
+
+  const switchTab = (tab: InvTab) => {
+    setActiveTab(tab);
+    setSearchParams(tab === 'portfolio' ? {} : { tab });
+  };
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingInv, setEditingInv] = useState<Investment | null>(null);
@@ -179,17 +194,27 @@ export function InvestmentsPage() {
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setEditingInv(null);
-            setFormOpen(true);
-          }}
-          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-[12.5px] font-semibold text-white hover:bg-emerald-500"
-        >
-          <Plus className="h-4 w-4" />
-          Novo Investimento
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => switchTab('simulate')}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-[12.5px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+          >
+            <Calculator className="h-4 w-4" />
+            Simular investimento
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingInv(null);
+              setFormOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-[12.5px] font-semibold text-white hover:bg-emerald-500"
+          >
+            <Plus className="h-4 w-4" />
+            Já tenho aplicado
+          </button>
+        </div>
       </div>
 
       {/* Transparency Notice */}
@@ -247,9 +272,10 @@ export function InvestmentsPage() {
       </div>
 
       {/* Tabs */}
-      <div className="inline-flex flex-wrap rounded-xl border border-app-border bg-app-surface p-1 gap-0.5">
+      <div className="flex flex-nowrap overflow-x-auto no-scrollbar max-w-full rounded-xl border border-app-border bg-app-surface p-1 gap-0.5">
         {[
           { id: 'portfolio' as InvTab, label: 'Minha Carteira', icon: PiggyBank },
+          { id: 'simulate' as InvTab, label: 'Simular & Planejar', icon: Calculator },
           { id: 'allocation' as InvTab, label: 'Alocação & Gráficos', icon: PieIcon },
           { id: 'movements' as InvTab, label: `Movimentações (${filteredMovements.length})`, icon: ArrowLeftRight },
           { id: 'liquidity' as InvTab, label: 'Vencimentos & Liquidez', icon: CalendarClock },
@@ -259,9 +285,9 @@ export function InvestmentsPage() {
             <button
               key={t.id}
               type="button"
-              onClick={() => setActiveTab(t.id)}
+              onClick={() => switchTab(t.id)}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors',
+                'inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors',
                 activeTab === t.id
                   ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                   : 'text-app-text-muted hover:bg-app-surface-hover',
@@ -274,25 +300,47 @@ export function InvestmentsPage() {
         })}
       </div>
 
+      {/* TAB: SIMULAR & PLANEJAR */}
+      {activeTab === 'simulate' && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3 text-[12.5px] text-app-text-muted">
+            <strong className="text-app-text">Quer planejar antes de investir?</strong> Escolha abaixo se vai fazer aporte inicial ou começar do zero, informe o prazo e os juros, e descubra quanto vai juntar — ou quanto precisa investir por mês.
+          </div>
+          <InvestmentSimulatorView
+            onSendToHp12c={() => navigate('/calculadora?tool=hp12c')}
+          />
+        </div>
+      )}
+
       {/* TAB 1: CARTEIRA */}
       {activeTab === 'portfolio' && (
         <div>
           {filteredInvestments.length === 0 ? (
             <EmptyState
               icon={PiggyBank}
-              title="Nenhum investimento cadastrado neste grupo"
-              description="Adicione Tesouro Direto, CDB, LCI/LCA, Fundos, Ações, ETFs, FIIs ou Cripto mantendo sua reserva separada da aposentadoria."
+              title="Comece planejando ou registrando o que já guardou"
+              description="Quer saber quanto vai render com aporte inicial (ou do zero), prazo e juros? Use o Simulador. Se você já tem dinheiro aplicado (Poupança, CDB, Tesouro...), registre abaixo."
               action={
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingInv(null);
-                    setFormOpen(true);
-                  }}
-                  className="rounded-xl bg-emerald-600 px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-emerald-500"
-                >
-                  Adicionar primeiro ativo
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => switchTab('simulate')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Calculator className="h-4 w-4" />
+                    Simular um plano (aporte, prazo e juros)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingInv(null);
+                      setFormOpen(true);
+                    }}
+                    className="rounded-xl border border-app-border bg-app-surface px-4 py-2 text-[12.5px] font-medium hover:bg-app-surface-hover"
+                  >
+                    Registrar dinheiro já aplicado
+                  </button>
+                </>
               }
             />
           ) : (

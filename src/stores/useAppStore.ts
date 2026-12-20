@@ -97,6 +97,9 @@ export interface ToastMessage {
 interface QuickTxModalState {
   open: boolean;
   defaultType?: Transaction['type'];
+  defaultStatus?: Transaction['status'];
+  defaultCardId?: string;
+  defaultInvoiceMonth?: string;
   defaultDestinationAccountId?: string;
   defaultDescription?: string;
   editingTx?: Transaction | null;
@@ -142,6 +145,9 @@ interface AppStoreState {
   setCustomRange: (range: DateRange) => void;
   openQuickTxModal: (opts?: {
     defaultType?: Transaction['type'];
+    defaultStatus?: Transaction['status'];
+    defaultCardId?: string;
+    defaultInvoiceMonth?: string;
     defaultDestinationAccountId?: string;
     defaultDescription?: string;
     editingTx?: Transaction | null;
@@ -515,6 +521,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       quickTxModal: {
         open: true,
         defaultType: opts?.defaultType ?? 'expense',
+        defaultStatus: opts?.defaultStatus,
+        defaultCardId: opts?.defaultCardId,
+        defaultInvoiceMonth: opts?.defaultInvoiceMonth,
         defaultDestinationAccountId: opts?.defaultDestinationAccountId,
         defaultDescription: opts?.defaultDescription,
         editingTx: opts?.editingTx ?? null,
@@ -526,6 +535,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       quickTxModal: {
         open: false,
         defaultType: 'expense',
+        defaultStatus: undefined,
+        defaultCardId: undefined,
+        defaultInvoiceMonth: undefined,
         defaultDestinationAccountId: undefined,
         defaultDescription: undefined,
         editingTx: null,

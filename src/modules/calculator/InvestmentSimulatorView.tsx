@@ -49,7 +49,7 @@ const MODE_OPTIONS: Array<{ id: SimulatorMode; title: string; subtitle: string }
 ];
 
 interface InvestmentSimulatorViewProps {
-  onSendToHp12c: () => void;
+  onSendToHp12c?: () => void;
 }
 
 export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorViewProps) {
@@ -61,15 +61,16 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [mode, setMode] = useState<SimulatorMode>('future_value');
-  const [initialCapital, setInitialCapital] = useState(10000);
-  const [contributionAmount, setContributionAmount] = useState(1000);
+  const [hasInitialCapital, setHasInitialCapital] = useState(false);
+  const [initialCapital, setInitialCapital] = useState(0);
+  const [contributionAmount, setContributionAmount] = useState(300);
   const [frequency, setFrequency] = useState<ContributionFrequency>('monthly');
   const [timing, setTiming] = useState<'begin' | 'end'>('end');
-  const [ratePct, setRatePct] = useState(10);
+  const [ratePct, setRatePct] = useState(10.5);
   const [rateUnit, setRateUnit] = useState<RateUnit>('annual');
-  const [termValue, setTermValue] = useState(10);
+  const [termValue, setTermValue] = useState(5);
   const [termUnit, setTermUnit] = useState<TermUnit>('years');
-  const [targetFV, setTargetFV] = useState(500000);
+  const [targetFV, setTargetFV] = useState(50000);
 
   // Advanced
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -176,7 +177,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const handleTransferToHp12c = () => {
     if (!result) return;
     sendToHp12c(result.hp12cTransferParams);
-    onSendToHp12c();
+    onSendToHp12c?.();
   };
 
   // Overlay chart data for comparing up to 5 saved scenarios
@@ -228,10 +229,50 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
       <Card className="p-5 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div>
-            <label className="block text-[12px] font-medium text-app-text-muted mb-1">
-              Capital inicial (aceita 0)
-            </label>
-            <CurrencyInput value={initialCapital} onChange={setInitialCapital} />
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-[12px] font-medium text-app-text-muted">
+                Vai fazer aporte inicial?
+              </label>
+              <div className="inline-flex rounded-lg border border-app-border bg-app-surface-2 p-0.5 text-[10.5px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasInitialCapital(false);
+                    setInitialCapital(0);
+                  }}
+                  className={cn(
+                    'rounded-md px-2 py-0.5 transition-colors',
+                    !hasInitialCapital
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-app-text-muted hover:text-app-text',
+                  )}
+                >
+                  Não (R$ 0)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasInitialCapital(true);
+                    if (initialCapital === 0) setInitialCapital(1000);
+                  }}
+                  className={cn(
+                    'rounded-md px-2 py-0.5 transition-colors',
+                    hasInitialCapital
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-app-text-muted hover:text-app-text',
+                  )}
+                >
+                  Sim
+                </button>
+              </div>
+            </div>
+            {hasInitialCapital ? (
+              <CurrencyInput value={initialCapital} onChange={setInitialCapital} />
+            ) : (
+              <div className="rounded-xl border border-dashed border-app-border bg-app-surface-2/60 px-3 py-2 text-[12px] text-app-text-subtle">
+                Começando do zero, apenas com aportes periódicos.
+              </div>
+            )}
           </div>
 
           {mode !== 'required_contribution' && (
@@ -284,6 +325,30 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   <option value="daily_365">a.d. (365)</option>
                 </select>
               </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {[
+                  { label: 'Poupança 6,2%', pct: 6.2 },
+                  { label: 'Selic/CDB 10,5%', pct: 10.5 },
+                  { label: 'IPCA+ 11%', pct: 11 },
+                ].map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() => {
+                      setRatePct(chip.pct);
+                      setRateUnit('annual');
+                    }}
+                    className={cn(
+                      'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                      rateUnit === 'annual' && Math.abs(ratePct - chip.pct) < 0.05
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
+                    )}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -309,6 +374,26 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   <option value="months">Meses</option>
                   <option value="days">Dias</option>
                 </select>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {[1, 3, 5, 10].map((y) => (
+                  <button
+                    key={y}
+                    type="button"
+                    onClick={() => {
+                      setTermValue(y);
+                      setTermUnit('years');
+                    }}
+                    className={cn(
+                      'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                      termUnit === 'years' && termValue === y
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
+                    )}
+                  >
+                    {y} {y === 1 ? 'ano' : 'anos'}
+                  </button>
+                ))}
               </div>
             </div>
           )}

@@ -129,6 +129,34 @@ export const DEFAULT_CATEGORIES: Category[] = [
     updatedAt: DEFAULT_TIMESTAMP,
   },
   {
+    id: 'cat-exp-telecom',
+    name: 'Telefone / Internet',
+    type: 'expense',
+    isEssential: true,
+    isTax: false,
+    isProvision: false,
+    color: '#0EA5E9',
+    icon: 'Wifi',
+    isSystem: true,
+    archived: false,
+    createdAt: DEFAULT_TIMESTAMP,
+    updatedAt: DEFAULT_TIMESTAMP,
+  },
+  {
+    id: 'cat-exp-utilities',
+    name: 'Água, Luz e Gás',
+    type: 'expense',
+    isEssential: true,
+    isTax: false,
+    isProvision: false,
+    color: '#EAB308',
+    icon: 'Zap',
+    isSystem: true,
+    archived: false,
+    createdAt: DEFAULT_TIMESTAMP,
+    updatedAt: DEFAULT_TIMESTAMP,
+  },
+  {
     id: 'cat-exp-food',
     name: 'Alimentação',
     type: 'expense',
@@ -409,7 +437,7 @@ export const ASSET_CLASS_LABELS = {
   etf: 'ETFs',
   fii: 'FIIs',
   crypto: 'Criptomoedas',
-  other: 'Outros',
+  other: 'Poupança / Outros',
 } as const;
 
 export const ASSET_CLASS_COLORS = {
