@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Calculator,
   ChevronDown,
@@ -7,7 +7,6 @@ import {
   Trash2,
   ArrowRight,
   Info,
-  Compass,
   Wallet,
 } from 'lucide-react';
 import {
@@ -26,13 +25,11 @@ import {
   buildWithdrawalComparisonTable,
   computeMonthlyWithdrawalAnalysis,
   computeTargetCapitalForMonthlyIncome,
-  DEFAULT_WITHDRAWAL_RATES_PCT,
   formatBRL,
   formatCompactBRL,
   formatPercent,
   runInvestmentSimulation,
   type ContributionFrequency,
-  type IncomeTaxMode,
   type RateUnit,
   type SimulatorMode,
   type TermUnit,
@@ -46,6 +43,17 @@ import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { HelpTip } from '@/components/ui/HelpTip';
 
 const SCENARIO_COLORS = ['#10B981', '#38BDF8', '#A855F7', '#F59E0B', '#F43F5E'];
+
+function parseDecimalInput(raw: string): number {
+  const normalized = raw.replace(/\s+/g, '').replace(',', '.');
+  if (!normalized || normalized === '.' || normalized === '-') return 0;
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function formatPtDecimal(value: number): string {
+  return String(value).replace('.', ',');
+}
 
 const MODE_OPTIONS: Array<{ id: SimulatorMode; title: string; subtitle: string }> = [
   { id: 'future_value', title: 'Quanto terei?', subtitle: 'Valor final do período' },
@@ -71,24 +79,28 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const [initialCapital, setInitialCapital] = useState(0);
   const [contributionAmount, setContributionAmount] = useState(300);
   const [frequency, setFrequency] = useState<ContributionFrequency>('monthly');
-  const [timing, setTiming] = useState<'begin' | 'end'>('end');
-  const [ratePct, setRatePct] = useState(10.5);
-  const [rateUnit, setRateUnit] = useState<RateUnit>('annual');
-  const [termValue, setTermValue] = useState(5);
+  const timing = 'end' as const;
+  const [rateText, setRateText] = useState('1');
+  const [rateUnit, setRateUnit] = useState<RateUnit>('monthly');
+  const [termText, setTermText] = useState('5');
   const [termUnit, setTermUnit] = useState<TermUnit>('years');
   const [targetMode, setTargetMode] = useState<'capital' | 'passive_income'>('capital');
   const [targetFV, setTargetFV] = useState(500000);
   const [desiredMonthlyIncome, setDesiredMonthlyIncome] = useState(5000);
-  const [targetWithdrawalPct, setTargetWithdrawalPct] = useState(0.8);
-  const termInputRef = useRef<HTMLInputElement>(null);
+  const [targetWithdrawalText, setTargetWithdrawalText] = useState('0,8');
 
   // Fase de resgates (pós-acumulação)
   const [withdrawalBaseMode, setWithdrawalBaseMode] = useState<'net_fv' | 'real_fv' | 'custom'>('net_fv');
   const [customWithdrawalCapital, setCustomWithdrawalCapital] = useState(500000);
   const [withdrawalInputMode, setWithdrawalInputMode] = useState<'percent' | 'fixed'>('percent');
-  const [selectedWithdrawalPct, setSelectedWithdrawalPct] = useState(0.5);
+  const [selectedWithdrawalText, setSelectedWithdrawalText] = useState('0,5');
   const [customFixedWithdrawal, setCustomFixedWithdrawal] = useState(3000);
   const [adjustWithdrawalInflation, setAdjustWithdrawalInflation] = useState(true);
+
+  const ratePct = parseDecimalInput(rateText);
+  const termValue = Math.max(0, parseDecimalInput(termText));
+  const targetWithdrawalPct = Math.max(0, parseDecimalInput(targetWithdrawalText));
+  const selectedWithdrawalPct = Math.max(0, parseDecimalInput(selectedWithdrawalText));
 
   const effectiveTargetFV = useMemo(
     () =>
@@ -98,14 +110,10 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
     [targetMode, desiredMonthlyIncome, targetWithdrawalPct, targetFV],
   );
 
-  // Advanced
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [inflationPct, setInflationPct] = useState(
-    Number((data.settings.expectedAnnualInflation * 100).toFixed(2)),
-  );
-  const [taxMode, setTaxMode] = useState<IncomeTaxMode>('regressive_br');
-  const [customTaxPct, setCustomTaxPct] = useState(15);
-  const [adminFeePct, setAdminFeePct] = useState(0);
+  // Defaults internos de projeção (inflação do perfil, IR regressivo BR e taxa zero)
+  const inflationPct = Number((data.settings.expectedAnnualInflation * 100).toFixed(2));
+  const taxMode = 'regressive_br' as const;
+  const adminFeePct = 0;
   const [scenarioName, setScenarioName] = useState('');
   const [showTable, setShowTable] = useState(false);
 
@@ -132,7 +140,6 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         targetFutureValue: effectiveTargetFV,
         annualInflation: inflationPct / 100,
         incomeTaxMode: taxMode,
-        customTaxRate: customTaxPct / 100,
         annualAdminFee: adminFeePct / 100,
       });
     } catch {
@@ -151,7 +158,6 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
     effectiveTargetFV,
     inflationPct,
     taxMode,
-    customTaxPct,
     adminFeePct,
   ]);
 
@@ -174,7 +180,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         withdrawalBaseCapital,
         annualReturnForWithdrawal,
         inflationPct / 100,
-        DEFAULT_WITHDRAWAL_RATES_PCT,
+        [0.5, 1.0, 2.0],
       ),
     [withdrawalBaseCapital, annualReturnForWithdrawal, inflationPct],
   );
@@ -296,33 +302,6 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         ))}
       </div>
 
-      {/* Atalho 1-clique: Liberdade Financeira por renda passiva mensal */}
-      <button
-        type="button"
-        onClick={() => {
-          setMode('required_contribution');
-          setTargetMode('passive_income');
-          setDesiredMonthlyIncome(5000);
-          setTargetWithdrawalPct(0.8);
-          setTermValue(15);
-          setTermUnit('years');
-        }}
-        className="w-full flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cyan-500/30 bg-cyan-500/8 px-4 py-3 text-left hover:bg-cyan-500/15 transition-colors"
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Compass className="h-5 w-5 shrink-0 text-cyan-500" />
-          <div className="text-[12.5px]">
-            <strong className="text-app-text">Quero viver de renda (ex.: R$ 5.000/mês)</strong>
-            <span className="block sm:inline sm:ml-1.5 text-app-text-muted">
-              Calcula automaticamente o patrimônio e quanto investir por mês para pagar suas contas.
-            </span>
-          </div>
-        </div>
-        <span className="text-[12px] font-semibold text-cyan-600 dark:text-cyan-300 inline-flex items-center gap-1 shrink-0">
-          Simular liberdade <ArrowRight className="h-3.5 w-3.5" />
-        </span>
-      </button>
-
       {/* Form Card */}
       <Card className="p-5 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -406,10 +385,14 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
               </label>
               <div className="flex gap-1.5">
                 <input
-                  type="number"
-                  step="0.1"
-                  value={ratePct}
-                  onChange={(e) => setRatePct(Number(e.target.value))}
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Ex.: 1,0"
+                  value={rateText}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (/^-?\d*[.,]?\d*$/.test(v)) setRateText(v);
+                  }}
                   className="flex-1 min-w-0 rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
                 />
                 <select
@@ -417,35 +400,11 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   onChange={(e) => setRateUnit(e.target.value as RateUnit)}
                   className="rounded-xl border border-app-border bg-app-surface-2 px-2 py-2 text-[11.5px]"
                 >
-                  <option value="annual">a.a.</option>
                   <option value="monthly">a.m.</option>
+                  <option value="annual">a.a.</option>
                   <option value="daily_252">a.d. (252)</option>
                   <option value="daily_365">a.d. (365)</option>
                 </select>
-              </div>
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {[
-                  { label: 'Poupança 6,2%', pct: 6.2 },
-                  { label: 'Selic/CDB 10,5%', pct: 10.5 },
-                  { label: 'IPCA+ 11%', pct: 11 },
-                ].map((chip) => (
-                  <button
-                    key={chip.label}
-                    type="button"
-                    onClick={() => {
-                      setRatePct(chip.pct);
-                      setRateUnit('annual');
-                    }}
-                    className={cn(
-                      'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
-                      rateUnit === 'annual' && Math.abs(ratePct - chip.pct) < 0.05
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
-                    )}
-                  >
-                    {chip.label}
-                  </button>
-                ))}
               </div>
             </div>
           )}
@@ -457,11 +416,14 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
               </label>
               <div className="flex gap-1.5">
                 <input
-                  ref={termInputRef}
-                  type="number"
-                  min={0}
-                  value={termValue}
-                  onChange={(e) => setTermValue(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Ex.: 5"
+                  value={termText}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (/^\d*[.,]?\d*$/.test(v)) setTermText(v);
+                  }}
                   className="flex-1 min-w-0 rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
                 />
                 <select
@@ -473,41 +435,6 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   <option value="months">Meses</option>
                   <option value="days">Dias</option>
                 </select>
-              </div>
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {[1, 3, 5, 10, 15, 20, 30].map((y) => (
-                  <button
-                    key={y}
-                    type="button"
-                    onClick={() => {
-                      setTermValue(y);
-                      setTermUnit('years');
-                    }}
-                    className={cn(
-                      'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
-                      termUnit === 'years' && termValue === y
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
-                    )}
-                  >
-                    {y}a
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    termInputRef.current?.focus();
-                    termInputRef.current?.select();
-                  }}
-                  className={cn(
-                    'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
-                    !(termUnit === 'years' && [1, 3, 5, 10, 15, 20, 30].includes(termValue))
-                      ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                      : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
-                  )}
-                >
-                  Personalizado
-                </button>
               </div>
             </div>
           )}
@@ -569,12 +496,14 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                       Taxa de saque mensal (% a.m.)
                     </label>
                     <input
-                      type="number"
-                      step="0.05"
-                      min={0.1}
-                      max={5}
-                      value={targetWithdrawalPct}
-                      onChange={(e) => setTargetWithdrawalPct(Math.max(0.05, Number(e.target.value) || 0.5))}
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Ex.: 0,8"
+                      value={targetWithdrawalText}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (/^\d*[.,]?\d*$/.test(v)) setTargetWithdrawalText(v);
+                      }}
                       className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[13px] tabular-nums"
                     />
                     <div className="mt-1 flex flex-wrap gap-1">
@@ -582,7 +511,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                         <button
                           key={pct}
                           type="button"
-                          onClick={() => setTargetWithdrawalPct(pct)}
+                          onClick={() => setTargetWithdrawalText(formatPtDecimal(pct))}
                           className={cn(
                             'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium',
                             Math.abs(targetWithdrawalPct - pct) < 0.01
@@ -610,116 +539,32 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-app-text-muted hover:text-app-text"
-          >
-            {showAdvanced ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-            {showAdvanced ? 'Ocultar opções avançadas' : 'Opções avançadas (inflação, IR, taxas, início/fim)'}
-          </button>
-
-          {result && (
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={scenarioName}
-                onChange={(e) => setScenarioName(e.target.value)}
-                placeholder="Nome do cenário..."
-                className="w-40 rounded-xl border border-app-border bg-app-surface-2 px-3 py-1.5 text-[12px]"
-              />
-              <button
-                type="button"
-                onClick={() => void handleSaveScenario()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-app-border bg-app-surface px-3 py-1.5 text-[12px] font-medium hover:bg-app-surface-hover"
-              >
-                <Save className="h-3.5 w-3.5" />
-                Salvar ({savedScenarios.length}/5)
-              </button>
-              <button
-                type="button"
-                onClick={handleTransferToHp12c}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-emerald-500"
-              >
-                <Calculator className="h-3.5 w-3.5" />
-                Enviar para HP12C
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-
-        {showAdvanced && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl border border-app-border bg-app-surface-2/60 p-3.5">
-            <div>
-              <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
-                Momento do aporte
-              </label>
-              <select
-                value={timing}
-                onChange={(e) => setTiming(e.target.value as 'begin' | 'end')}
-                className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px]"
-              >
-                <option value="end">Final do período (END)</option>
-                <option value="begin">Início do período (BEGIN)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
-                Inflação estimada (% a.a.)
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                value={inflationPct}
-                onChange={(e) => setInflationPct(Number(e.target.value))}
-                className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px] tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
-                Imposto de Renda
-              </label>
-              <select
-                value={taxMode}
-                onChange={(e) => setTaxMode(e.target.value as IncomeTaxMode)}
-                className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px]"
-              >
-                <option value="regressive_br">Tabela regressiva BR (22,5%→15%)</option>
-                <option value="fixed_15">Alíquota fixa 15%</option>
-                <option value="exempt">Isento (LCI/LCA/FII)</option>
-                <option value="custom">Personalizado</option>
-              </select>
-            </div>
-            {taxMode === 'custom' ? (
-              <div>
-                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
-                  IR personalizado (%)
-                </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={customTaxPct}
-                  onChange={(e) => setCustomTaxPct(Number(e.target.value))}
-                  className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px] tabular-nums"
-                />
-              </div>
-            ) : (
-              <div>
-                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
-                  Taxa administração (% a.a.)
-                </label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min={0}
-                  value={adminFeePct}
-                  onChange={(e) => setAdminFeePct(Number(e.target.value))}
-                  className="w-full rounded-lg border border-app-border bg-app-surface px-2.5 py-1.5 text-[12px] tabular-nums"
-                />
-              </div>
-            )}
+        {result && (
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <input
+              type="text"
+              value={scenarioName}
+              onChange={(e) => setScenarioName(e.target.value)}
+              placeholder="Nome do cenário..."
+              className="w-40 rounded-xl border border-app-border bg-app-surface-2 px-3 py-1.5 text-[12px]"
+            />
+            <button
+              type="button"
+              onClick={() => void handleSaveScenario()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-app-border bg-app-surface px-3 py-1.5 text-[12px] font-medium hover:bg-app-surface-hover"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Salvar ({savedScenarios.length}/5)
+            </button>
+            <button
+              type="button"
+              onClick={handleTransferToHp12c}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-emerald-500"
+            >
+              <Calculator className="h-3.5 w-3.5" />
+              Enviar para HP12C
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
       </Card>
@@ -841,12 +686,12 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   e veja se o dinheiro dura para sempre ou por quantos anos.
                 </p>
               </div>
-              <div className="inline-flex flex-wrap rounded-xl border border-app-border bg-app-surface-2 p-0.5 text-[11.5px] font-semibold">
+              <div className="grid grid-cols-3 rounded-xl border border-app-border bg-app-surface-2 p-0.5 text-[11px] sm:text-[11.5px] font-semibold">
                 {(
                   [
-                    { id: 'net_fv', label: 'Patrimônio Futuro' },
-                    { id: 'real_fv', label: 'Poder de Compra Hoje' },
-                    { id: 'custom', label: 'Outro Valor' },
+                    { id: 'net_fv', label: 'Futuro' },
+                    { id: 'real_fv', label: 'Valor hoje' },
+                    { id: 'custom', label: 'Outro valor' },
                   ] as const
                 ).map((b) => (
                   <button
@@ -854,7 +699,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     type="button"
                     onClick={() => setWithdrawalBaseMode(b.id)}
                     className={cn(
-                      'rounded-lg px-2.5 py-1.5 transition-colors',
+                      'rounded-lg px-2 py-1.5 whitespace-nowrap transition-colors',
                       withdrawalBaseMode === b.id
                         ? 'bg-cyan-600 text-white'
                         : 'text-app-text-muted hover:text-app-text',
@@ -878,8 +723,8 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
               </div>
             )}
 
-            {/* Tabela / Cards comparativos: 0,33% / 0,5% / 0,8% / 1,0% / 1,5% / 2,0% */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {/* Comparativo enxuto: 0,5% / 1,0% / 2,0% em uma única linha */}
+            <div className="grid grid-cols-3 gap-2">
               {withdrawalComparison.map((row) => {
                 const isSelected =
                   withdrawalInputMode === 'percent' &&
@@ -887,33 +732,32 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                 const statusLabel = row.preservesPurchasingPower
                   ? 'Perpétuo real'
                   : row.isPerpetual
-                    ? 'Perpétuo nominal'
-                    : `Dura ${row.yearsUntilDepletion} anos`;
+                    ? 'Perpétuo'
+                    : `${row.yearsUntilDepletion} anos`;
                 return (
                   <button
                     key={row.monthlyWithdrawalPct}
                     type="button"
                     onClick={() => {
                       setWithdrawalInputMode('percent');
-                      setSelectedWithdrawalPct(row.monthlyWithdrawalPct);
+                      setSelectedWithdrawalText(formatPtDecimal(row.monthlyWithdrawalPct));
                     }}
                     className={cn(
-                      'rounded-xl border p-3 text-left transition-colors space-y-1',
+                      'rounded-xl border p-2.5 text-center transition-colors space-y-0.5',
                       isSelected
                         ? 'border-cyan-500 bg-cyan-500/12'
                         : 'border-app-border bg-app-surface-2 hover:bg-app-surface-hover',
                     )}
                   >
-                    <div className="text-[11px] font-semibold text-app-text-muted">
-                      {formatPercent(row.monthlyWithdrawalPct, 2)} a.m.
+                    <div className="text-[10.5px] font-semibold text-app-text-muted">
+                      {formatPercent(row.monthlyWithdrawalPct, 1)} a.m.
                     </div>
-                    <div className="text-[14.5px] font-bold tabular-nums text-app-text">
+                    <div className="text-[13px] sm:text-[14.5px] font-bold tabular-nums text-app-text leading-tight">
                       {formatBRL(row.monthlyWithdrawal, false)}
-                      <span className="text-[10px] font-normal text-app-text-subtle">/mês</span>
                     </div>
                     <div
                       className={cn(
-                        'text-[10.5px] font-semibold',
+                        'text-[10px] font-semibold',
                         row.preservesPurchasingPower
                           ? 'text-emerald-500'
                           : row.isPerpetual
@@ -964,12 +808,14 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                 </div>
                 {withdrawalInputMode === 'percent' ? (
                   <input
-                    type="number"
-                    step="0.05"
-                    min={0.05}
-                    max={10}
-                    value={selectedWithdrawalPct}
-                    onChange={(e) => setSelectedWithdrawalPct(Math.max(0.05, Number(e.target.value) || 0.5))}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex.: 0,5"
+                    value={selectedWithdrawalText}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (/^\d*[.,]?\d*$/.test(v)) setSelectedWithdrawalText(v);
+                    }}
                     className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[13px] tabular-nums"
                   />
                 ) : (

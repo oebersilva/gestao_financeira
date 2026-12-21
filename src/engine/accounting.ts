@@ -665,6 +665,7 @@ export function buildHistoricalSeries(
   const monthsSet = new Set<string>(listMonthsInRange(range));
 
   const sortedMonths = [...monthsSet].sort((a, b) => a.localeCompare(b));
+  const currentMonth = getCurrentMonth();
   const points: MonthlyChartPoint[] = [];
 
   for (const month of sortedMonths) {
@@ -691,7 +692,7 @@ export function buildHistoricalSeries(
         passiveIncome: snap.passiveIncome,
         sustainablePassiveIncome: snap.sustainablePassiveIncome,
       });
-    } else if (snap) {
+    } else if (snap && month < currentMonth) {
       points.push({
         month,
         label: formatMonthLabel(month),
@@ -709,15 +710,23 @@ export function buildHistoricalSeries(
         sustainablePassiveIncome: snap.sustainablePassiveIncome,
       });
     } else {
-      const buckets = computeWealthBuckets(data, mRange.endDate);
+      // Mês atual (ou sem snapshot): calcula SEMPRE ao vivo para refletir contas, cartões e dívidas imediatamente
+      const buckets = computeWealthBuckets(data, month === currentMonth ? undefined : mRange.endDate);
       const debts =
         data.debts.length > 0
           ? roundMoney(
               sumMoney(data.debts.filter((d) => d.status === 'active').map((d) => d.currentBalance)),
             )
+          : snap?.totalDebtBalance ?? 0;
+      const openCardInvoices =
+        month === currentMonth
+          ? computeTotalOpenCardLiability(data.creditCards, data.transactions)
           : 0;
       const netWorth = roundMoney(
-        subMoney(addMoney(buckets.operationalBalance, buckets.investedTotal), debts),
+        subMoney(
+          subMoney(addMoney(buckets.operationalBalance, buckets.investedTotal), debts),
+          openCardInvoices,
+        ),
       );
       points.push({
         month,
@@ -799,8 +808,15 @@ export function buildMonthlySnapshotForMonth(
         )
       : existing?.totalDebtBalance ?? 0;
 
+  const openCardInvoices =
+    month === getCurrentMonth()
+      ? computeTotalOpenCardLiability(data.creditCards, data.transactions)
+      : 0;
   const netWorth = roundMoney(
-    subMoney(addMoney(buckets.operationalBalance, buckets.investedTotal), debts),
+    subMoney(
+      subMoney(addMoney(buckets.operationalBalance, buckets.investedTotal), debts),
+      openCardInvoices,
+    ),
   );
   const sustainablePassiveIncome = computeSustainablePassiveIncome(
     data.transactions,

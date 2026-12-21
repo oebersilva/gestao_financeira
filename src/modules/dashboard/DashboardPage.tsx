@@ -45,7 +45,10 @@ import {
   formatPercent,
   generateFinancialAlerts,
   getCurrentMonth,
+  listMonthsInRange,
+  monthOfDate,
   resolvePeriodRange,
+  shiftMonth,
 } from '@/engine';
 import { useAppStore } from '@/stores/useAppStore';
 import { KpiCard } from '@/components/ui/KpiCard';
@@ -115,6 +118,17 @@ export function DashboardPage() {
 
   const metrics = useMemo(() => computeDashboardMetrics(data, range), [data, range]);
   const series = useMemo(() => buildHistoricalSeries(data, range), [data, range]);
+  // Quando o usuário está no filtro "Mês", mostra os últimos 6 meses nos gráficos de evolução
+  // para que áreas/linhas sempre apareçam atualizadas com a trajetória real das contas.
+  const evolutionSeries = useMemo(() => {
+    if (listMonthsInRange(range).length > 1) return series;
+    const endMonth = monthOfDate(range.endDate);
+    const startMonth = shiftMonth(endMonth, -5);
+    return buildHistoricalSeries(data, {
+      startDate: `${startMonth}-01`,
+      endDate: range.endDate,
+    });
+  }, [data, range, series]);
   const expenseDist = useMemo(
     () => buildExpenseDistribution(data.transactions, data.categories, range),
     [data.transactions, data.categories, range],
@@ -600,7 +614,7 @@ export function DashboardPage() {
           />
           <div className="h-[260px] px-3 pb-4">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={series}>
+              <AreaChart data={evolutionSeries}>
                 <defs>
                   <linearGradient id="nwGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#10B981" stopOpacity={0.35} />
@@ -617,6 +631,7 @@ export function DashboardPage() {
                   name="Patrimônio líquido"
                   stroke="#10B981"
                   strokeWidth={2.5}
+                  dot={{ r: 3.5 }}
                   fill="url(#nwGrad)"
                 />
               </AreaChart>
@@ -632,7 +647,7 @@ export function DashboardPage() {
           />
           <div className="h-[260px] px-3 pb-4">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={series}>
+              <AreaChart data={evolutionSeries}>
                 <defs>
                   <linearGradient id="debtGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#F43F5E" stopOpacity={0.3} />
@@ -649,6 +664,7 @@ export function DashboardPage() {
                   name="Saldo devedor"
                   stroke="#F43F5E"
                   strokeWidth={2.2}
+                  dot={{ r: 3.5 }}
                   fill="url(#debtGrad)"
                 />
               </AreaChart>
@@ -663,8 +679,22 @@ export function DashboardPage() {
             subtitle="Participação de cada categoria nas despesas realizadas do período"
           />
           {expenseDist.length === 0 ? (
-            <div className="h-[260px] flex items-center justify-center text-[12.5px] text-app-text-subtle px-5 pb-4">
-              Nenhuma despesa paga no período selecionado.
+            <div className="h-[260px] flex flex-col items-center justify-center gap-2 text-center text-[12.5px] text-app-text-subtle px-5 pb-4">
+              <span>Nenhuma despesa paga no período selecionado.</span>
+              {metrics.futureCommitments > 0 && (
+                <>
+                  <span className="text-[12px] text-amber-600 dark:text-amber-300">
+                    Você tem <strong>{formatBRL(metrics.futureCommitments)}</strong> em compromissos futuros / contas a pagar.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/movimentacoes?tab=payables')}
+                    className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11.5px] font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                  >
+                    Ver Contas a Pagar
+                  </button>
+                </>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center px-4 pb-5 min-h-[260px]">
@@ -734,7 +764,7 @@ export function DashboardPage() {
           />
           <div className="h-[260px] px-3 pb-4">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={series}>
+              <AreaChart data={evolutionSeries}>
                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                 <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 11 }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fill: axisColor, fontSize: 11 }} tickFormatter={(v) => formatCompactBRL(v)} axisLine={false} tickLine={false} width={66} />
@@ -780,7 +810,7 @@ export function DashboardPage() {
           />
           <div className="h-[260px] px-3 pb-4">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={series}>
+              <ComposedChart data={evolutionSeries}>
                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                 <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 11 }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fill: axisColor, fontSize: 11 }} tickFormatter={(v) => formatCompactBRL(v)} axisLine={false} tickLine={false} width={66} />
@@ -793,7 +823,7 @@ export function DashboardPage() {
                   name="Despesas essenciais"
                   stroke="#F59E0B"
                   strokeWidth={2}
-                  dot={false}
+                  dot={{ r: 3 }}
                 />
               </ComposedChart>
             </ResponsiveContainer>

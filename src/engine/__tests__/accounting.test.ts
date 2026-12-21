@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_CATEGORIES, DEFAULT_USER_SETTINGS } from '@/domain/defaults';
 import type { Account, Recurrence, Transaction, WorkspaceData } from '@/domain/types';
 import {
+  buildHistoricalSeries,
   computeAccountBalance,
   computeDashboardMetrics,
   computePeriodIncomeExpense,
   computeRecurrenceDrafts,
   computeSustainablePassiveIncome,
   computeWealthBuckets,
+  getCurrentMonth,
 } from '@/engine/accounting';
 
 const ts = '2026-01-01T00:00:00.000Z';
@@ -343,5 +345,66 @@ describe('engine/accounting', () => {
     });
     // Com apenas 1 mês de gastos dentro do ano, a meta de reserva (6m) deve ser 6 * 2000 = 12000 (não 1000!)
     expect(metrics.emergencyReserveTarget).toBe(12000);
+  });
+
+  it('atualiza ao vivo os gráficos do mês atual mesmo quando existe snapshot automático desatualizado', () => {
+    const currentMonth = getCurrentMonth();
+    const data = makeBaseData({
+      accounts: [
+        {
+          id: 'acc-op',
+          name: 'Conta Corrente',
+          type: 'checking',
+          purpose: 'operational',
+          initialBalance: -420,
+          color: '#3B82F6',
+          archived: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'acc-res',
+          name: 'Reserva Poupança',
+          type: 'savings',
+          purpose: 'emergency_reserve',
+          initialBalance: 1000,
+          color: '#06B6D4',
+          archived: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+      monthlySnapshots: [
+        {
+          id: `snap-${currentMonth}`,
+          month: currentMonth,
+          operationalBalance: 99999,
+          emergencyReserveTotal: 0,
+          retirementInvestedTotal: 0,
+          goalInvestedTotal: 0,
+          investedTotal: 0,
+          totalDebtBalance: 0,
+          netWorth: 99999,
+          grossIncome: 0,
+          taxesAndProvisions: 0,
+          netIncome: 0,
+          essentialExpenses: 0,
+          totalExpenses: 0,
+          passiveIncome: 0,
+          sustainablePassiveIncome: 0,
+          isManualOverride: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+    });
+
+    const series = buildHistoricalSeries(data, {
+      startDate: `${currentMonth}-01`,
+      endDate: `${currentMonth}-28`,
+    });
+    expect(series).toHaveLength(1);
+    expect(series[0].emergencyReserveTotal).toBe(1000);
+    expect(series[0].netWorth).toBe(580);
   });
 });

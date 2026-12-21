@@ -31,21 +31,43 @@ interface NavItem {
   phaseBadge?: string;
 }
 
-const PRIMARY_NAV: NavItem[] = [
-  { to: '/', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
-  { to: '/movimentacoes', label: 'Movimentações', shortLabel: 'Movim.', icon: ArrowLeftRight },
-  { to: '/dividas', label: 'Dívidas & Reserva', shortLabel: 'Dívidas', icon: CreditCard },
-  { to: '/investimentos', label: 'Investimentos', shortLabel: 'Invest.', icon: TrendingUp },
-  { to: '/calculadora', label: 'Calculadora Financeira', shortLabel: 'Calc.', icon: Calculator },
-  { to: '/liberdade', label: 'Liberdade Financeira', shortLabel: 'Liberdade', icon: Compass },
-  { to: '/relatorios', label: 'Relatórios', shortLabel: 'Relat.', icon: FileBarChart2 },
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Dia a dia',
+    items: [
+      { to: '/', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
+      { to: '/movimentacoes', label: 'Movimentações', shortLabel: 'Movim.', icon: ArrowLeftRight },
+      { to: '/dividas', label: 'Dívidas & Reserva', shortLabel: 'Dívidas', icon: CreditCard },
+    ],
+  },
+  {
+    label: 'Patrimônio & Futuro',
+    items: [
+      { to: '/investimentos', label: 'Investimentos', shortLabel: 'Invest.', icon: TrendingUp },
+      { to: '/liberdade', label: 'Liberdade Financeira', shortLabel: 'Liberdade', icon: Compass },
+    ],
+  },
+  {
+    label: 'Ferramentas',
+    items: [
+      { to: '/calculadora', label: 'Calculadora Financeira', shortLabel: 'Calc.', icon: Calculator },
+      { to: '/relatorios', label: 'Relatórios', shortLabel: 'Relat.', icon: FileBarChart2 },
+    ],
+  },
 ];
+
+const PRIMARY_NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 const MOBILE_BAR_ITEMS = [
   PRIMARY_NAV[0], // Dashboard
   PRIMARY_NAV[1], // Movimentações
   PRIMARY_NAV[3], // Investimentos
-  PRIMARY_NAV[5], // Liberdade
+  PRIMARY_NAV[4], // Liberdade
 ];
 
 interface AppShellProps {
@@ -126,39 +148,48 @@ export function AppShell({ children }: AppShellProps) {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-1">
-          {PRIMARY_NAV.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === '/'}
-                title={collapsed ? item.label : undefined}
-                className={({ isActive }) =>
-                  cn(
-                    'flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-medium transition-colors',
-                    collapsed && 'justify-center px-0',
-                    isActive
-                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
-                      : 'text-app-text-muted hover:bg-app-surface-hover hover:text-app-text border border-transparent',
-                  )
-                }
-              >
-                <Icon className="h-[18px] w-[18px] shrink-0" />
-                {!collapsed && (
-                  <>
-                    <span className="truncate flex-1">{item.label}</span>
-                    {item.phaseBadge && (
-                      <span className="rounded-md bg-app-surface-hover border border-app-border px-1.5 py-0.5 text-[10px] font-semibold text-app-text-subtle">
-                        {item.phaseBadge}
-                      </span>
+        <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-4">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label} className="space-y-1">
+              {!collapsed && (
+                <div className="px-3 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-app-text-subtle">
+                  {group.label}
+                </div>
+              )}
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.to === '/'}
+                    title={collapsed ? item.label : undefined}
+                    className={({ isActive }) =>
+                      cn(
+                        'flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-medium transition-colors',
+                        collapsed && 'justify-center px-0',
+                        isActive
+                          ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                          : 'text-app-text-muted hover:bg-app-surface-hover hover:text-app-text border border-transparent',
+                      )
+                    }
+                  >
+                    <Icon className="h-[18px] w-[18px] shrink-0" />
+                    {!collapsed && (
+                      <>
+                        <span className="truncate flex-1">{item.label}</span>
+                        {item.phaseBadge && (
+                          <span className="rounded-md bg-app-surface-hover border border-app-border px-1.5 py-0.5 text-[10px] font-semibold text-app-text-subtle">
+                            {item.phaseBadge}
+                          </span>
+                        )}
+                      </>
                     )}
-                  </>
-                )}
-              </NavLink>
-            );
-          })}
+                  </NavLink>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="border-t border-app-border p-3 space-y-1.5">
@@ -191,7 +222,15 @@ export function AppShell({ children }: AppShellProps) {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Topbar */}
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-app-border bg-app-surface/85 backdrop-blur-md px-4 lg:px-6">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Abrir menu lateral"
+              className="lg:hidden flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-app-border bg-app-surface-2 text-app-text-muted hover:bg-app-surface-hover hover:text-app-text"
+            >
+              <Menu className="h-4.5 w-4.5" />
+            </button>
             <div className="flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-500 to-teal-700 text-white">
               <TrendingUp className="h-4 w-4" />
             </div>
@@ -346,66 +385,89 @@ export function AppShell({ children }: AppShellProps) {
         </div>
       </nav>
 
-      {/* Mobile Drawer Menu */}
+      {/* Mobile Drawer Menu (lateral esquerda organizada por seções) */}
       {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex justify-end">
+        <div className="lg:hidden fixed inset-0 z-50 flex justify-start">
           <div
             className="absolute inset-0 bg-slate-950/70 backdrop-blur-[2px]"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <div className="relative z-10 w-[290px] max-w-[85vw] h-full bg-app-sidebar border-l border-app-border flex flex-col">
-            <div className="flex items-center justify-between px-4 h-16 border-b border-app-border">
-              <span className="text-[14px] font-bold">Menu Principal</span>
+          <div className="relative z-10 w-[290px] max-w-[85vw] h-full bg-app-sidebar border-r border-app-border flex flex-col pt-safe">
+            <div className="flex items-center justify-between px-4 h-16 border-b border-app-border shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-500 to-teal-700 text-white shadow-sm">
+                  <TrendingUp className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-bold tracking-tight text-app-text truncate">
+                    PFI · CFO Pessoal
+                  </div>
+                  <div className="text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 truncate">
+                    Liberdade Financeira
+                  </div>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
-                className="rounded-lg p-1.5 text-app-text-muted hover:bg-app-surface-hover"
+                aria-label="Fechar menu"
+                className="rounded-lg p-1.5 text-app-text-muted hover:bg-app-surface-hover hover:text-app-text"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-1">
-              {PRIMARY_NAV.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.to === '/'}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={({ isActive }) =>
-                      cn(
-                        'flex items-center gap-3 rounded-xl px-3.5 py-3 text-[13.5px] font-medium',
-                        isActive
-                          ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                          : 'text-app-text-muted hover:bg-app-surface-hover',
-                      )
-                    }
-                  >
-                    <Icon className="h-[18px] w-[18px]" />
-                    <span className="flex-1">{item.label}</span>
-                    {item.phaseBadge && (
-                      <span className="rounded bg-app-surface-hover border border-app-border px-1.5 py-0.5 text-[10px] font-semibold text-app-text-subtle">
-                        {item.phaseBadge}
-                      </span>
-                    )}
-                  </NavLink>
-                );
-              })}
-              <div className="my-2 border-t border-app-border" />
+
+            <nav className="flex-1 overflow-y-auto p-3 space-y-4">
+              {NAV_GROUPS.map((group) => (
+                <div key={group.label} className="space-y-1">
+                  <div className="px-3 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-app-text-subtle">
+                    {group.label}
+                  </div>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <NavLink
+                        key={item.to}
+                        to={item.to}
+                        end={item.to === '/'}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={({ isActive }) =>
+                          cn(
+                            'flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13.5px] font-medium transition-colors border',
+                            isActive
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                              : 'text-app-text-muted hover:bg-app-surface-hover hover:text-app-text border-transparent',
+                          )
+                        }
+                      >
+                        <Icon className="h-[18px] w-[18px] shrink-0" />
+                        <span className="flex-1 truncate">{item.label}</span>
+                        {item.phaseBadge && (
+                          <span className="rounded bg-app-surface-hover border border-app-border px-1.5 py-0.5 text-[10px] font-semibold text-app-text-subtle">
+                            {item.phaseBadge}
+                          </span>
+                        )}
+                      </NavLink>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
+
+            <div className="border-t border-app-border p-3 pb-safe shrink-0">
               <NavLink
                 to="/configuracoes"
                 onClick={() => setMobileMenuOpen(false)}
                 className={({ isActive }) =>
                   cn(
-                    'flex items-center gap-3 rounded-xl px-3.5 py-3 text-[13.5px] font-medium',
+                    'flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13.5px] font-medium transition-colors border',
                     isActive
-                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                      : 'text-app-text-muted hover:bg-app-surface-hover',
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                      : 'text-app-text-muted hover:bg-app-surface-hover hover:text-app-text border-transparent',
                   )
                 }
               >
-                <Settings className="h-[18px] w-[18px]" />
+                <Settings className="h-[18px] w-[18px] shrink-0" />
                 <span>Configurações</span>
               </NavLink>
             </div>
