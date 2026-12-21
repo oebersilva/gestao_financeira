@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   ChevronDown,
@@ -7,6 +7,8 @@ import {
   Trash2,
   ArrowRight,
   Info,
+  Compass,
+  Wallet,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -21,6 +23,10 @@ import {
   Legend,
 } from 'recharts';
 import {
+  buildWithdrawalComparisonTable,
+  computeMonthlyWithdrawalAnalysis,
+  computeTargetCapitalForMonthlyIncome,
+  DEFAULT_WITHDRAWAL_RATES_PCT,
   formatBRL,
   formatCompactBRL,
   formatPercent,
@@ -70,7 +76,27 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const [rateUnit, setRateUnit] = useState<RateUnit>('annual');
   const [termValue, setTermValue] = useState(5);
   const [termUnit, setTermUnit] = useState<TermUnit>('years');
-  const [targetFV, setTargetFV] = useState(50000);
+  const [targetMode, setTargetMode] = useState<'capital' | 'passive_income'>('capital');
+  const [targetFV, setTargetFV] = useState(500000);
+  const [desiredMonthlyIncome, setDesiredMonthlyIncome] = useState(5000);
+  const [targetWithdrawalPct, setTargetWithdrawalPct] = useState(0.8);
+  const termInputRef = useRef<HTMLInputElement>(null);
+
+  // Fase de resgates (pós-acumulação)
+  const [withdrawalBaseMode, setWithdrawalBaseMode] = useState<'net_fv' | 'real_fv' | 'custom'>('net_fv');
+  const [customWithdrawalCapital, setCustomWithdrawalCapital] = useState(500000);
+  const [withdrawalInputMode, setWithdrawalInputMode] = useState<'percent' | 'fixed'>('percent');
+  const [selectedWithdrawalPct, setSelectedWithdrawalPct] = useState(0.5);
+  const [customFixedWithdrawal, setCustomFixedWithdrawal] = useState(3000);
+  const [adjustWithdrawalInflation, setAdjustWithdrawalInflation] = useState(true);
+
+  const effectiveTargetFV = useMemo(
+    () =>
+      targetMode === 'passive_income'
+        ? computeTargetCapitalForMonthlyIncome(desiredMonthlyIncome, targetWithdrawalPct)
+        : targetFV,
+    [targetMode, desiredMonthlyIncome, targetWithdrawalPct, targetFV],
+  );
 
   // Advanced
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -103,7 +129,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         rateUnit,
         termValue,
         termUnit,
-        targetFutureValue: targetFV,
+        targetFutureValue: effectiveTargetFV,
         annualInflation: inflationPct / 100,
         incomeTaxMode: taxMode,
         customTaxRate: customTaxPct / 100,
@@ -122,12 +148,57 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
     rateUnit,
     termValue,
     termUnit,
-    targetFV,
+    effectiveTargetFV,
     inflationPct,
     taxMode,
     customTaxPct,
     adminFeePct,
   ]);
+
+  const withdrawalBaseCapital = useMemo(() => {
+    if (withdrawalBaseMode === 'custom') return customWithdrawalCapital;
+    if (!result) return customWithdrawalCapital;
+    if (withdrawalBaseMode === 'real_fv') return result.realNetFutureValue;
+    return mode === 'future_value' ? result.netFutureValue : Math.max(result.netFutureValue, effectiveTargetFV);
+  }, [withdrawalBaseMode, customWithdrawalCapital, result, mode, effectiveTargetFV]);
+
+  const annualReturnForWithdrawal = result
+    ? result.effectiveAnnualRatePct / 100
+    : rateUnit === 'annual'
+      ? ratePct / 100
+      : Math.pow(1 + ratePct / 100, 12) - 1;
+
+  const withdrawalComparison = useMemo(
+    () =>
+      buildWithdrawalComparisonTable(
+        withdrawalBaseCapital,
+        annualReturnForWithdrawal,
+        inflationPct / 100,
+        DEFAULT_WITHDRAWAL_RATES_PCT,
+      ),
+    [withdrawalBaseCapital, annualReturnForWithdrawal, inflationPct],
+  );
+
+  const selectedWithdrawalAnalysis = useMemo(
+    () =>
+      computeMonthlyWithdrawalAnalysis({
+        capital: withdrawalBaseCapital,
+        monthlyWithdrawalPct: withdrawalInputMode === 'percent' ? selectedWithdrawalPct : undefined,
+        fixedMonthlyWithdrawal: withdrawalInputMode === 'fixed' ? customFixedWithdrawal : undefined,
+        annualReturnRate: annualReturnForWithdrawal,
+        annualInflation: inflationPct / 100,
+        adjustForInflation: adjustWithdrawalInflation,
+      }),
+    [
+      withdrawalBaseCapital,
+      withdrawalInputMode,
+      selectedWithdrawalPct,
+      customFixedWithdrawal,
+      annualReturnForWithdrawal,
+      inflationPct,
+      adjustWithdrawalInflation,
+    ],
+  );
 
   const handleSaveScenario = async () => {
     if (!result) return;
@@ -224,6 +295,33 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
           </button>
         ))}
       </div>
+
+      {/* Atalho 1-clique: Liberdade Financeira por renda passiva mensal */}
+      <button
+        type="button"
+        onClick={() => {
+          setMode('required_contribution');
+          setTargetMode('passive_income');
+          setDesiredMonthlyIncome(5000);
+          setTargetWithdrawalPct(0.8);
+          setTermValue(15);
+          setTermUnit('years');
+        }}
+        className="w-full flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cyan-500/30 bg-cyan-500/8 px-4 py-3 text-left hover:bg-cyan-500/15 transition-colors"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Compass className="h-5 w-5 shrink-0 text-cyan-500" />
+          <div className="text-[12.5px]">
+            <strong className="text-app-text">Quero viver de renda (ex.: R$ 5.000/mês)</strong>
+            <span className="block sm:inline sm:ml-1.5 text-app-text-muted">
+              Calcula automaticamente o patrimônio e quanto investir por mês para pagar suas contas.
+            </span>
+          </div>
+        </div>
+        <span className="text-[12px] font-semibold text-cyan-600 dark:text-cyan-300 inline-flex items-center gap-1 shrink-0">
+          Simular liberdade <ArrowRight className="h-3.5 w-3.5" />
+        </span>
+      </button>
 
       {/* Form Card */}
       <Card className="p-5 space-y-4">
@@ -359,6 +457,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
               </label>
               <div className="flex gap-1.5">
                 <input
+                  ref={termInputRef}
                   type="number"
                   min={0}
                   value={termValue}
@@ -376,7 +475,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                 </select>
               </div>
               <div className="mt-1.5 flex flex-wrap gap-1">
-                {[1, 3, 5, 10].map((y) => (
+                {[1, 3, 5, 10, 15, 20, 30].map((y) => (
                   <button
                     key={y}
                     type="button"
@@ -391,19 +490,122 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                         : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
                     )}
                   >
-                    {y} {y === 1 ? 'ano' : 'anos'}
+                    {y}a
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    termInputRef.current?.focus();
+                    termInputRef.current?.select();
+                  }}
+                  className={cn(
+                    'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                    !(termUnit === 'years' && [1, 3, 5, 10, 15, 20, 30].includes(termValue))
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
+                  )}
+                >
+                  Personalizado
+                </button>
               </div>
             </div>
           )}
 
           {mode !== 'future_value' && (
-            <div>
-              <label className="block text-[12px] font-medium text-app-text-muted mb-1">
-                Meta desejada (Valor Futuro)
-              </label>
-              <CurrencyInput value={targetFV} onChange={setTargetFV} />
+            <div className="sm:col-span-2 lg:col-span-4 rounded-xl border border-app-border bg-app-surface-2/60 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[12px] font-semibold text-app-text">
+                  Como você quer definir sua meta?
+                </label>
+                <div className="inline-flex rounded-lg border border-app-border bg-app-surface p-0.5 text-[11.5px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setTargetMode('capital')}
+                    className={cn(
+                      'rounded-md px-3 py-1 transition-colors',
+                      targetMode === 'capital'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-app-text-muted hover:text-app-text',
+                    )}
+                  >
+                    Patrimônio (R$)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTargetMode('passive_income')}
+                    className={cn(
+                      'rounded-md px-3 py-1 transition-colors',
+                      targetMode === 'passive_income'
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-app-text-muted hover:text-app-text',
+                    )}
+                  >
+                    Renda Mensal (Liberdade)
+                  </button>
+                </div>
+              </div>
+
+              {targetMode === 'capital' ? (
+                <div className="max-w-xs">
+                  <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                    Valor Futuro desejado
+                  </label>
+                  <CurrencyInput value={targetFV} onChange={setTargetFV} />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                      Renda passiva mensal desejada
+                    </label>
+                    <CurrencyInput
+                      value={desiredMonthlyIncome}
+                      onChange={setDesiredMonthlyIncome}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                      Taxa de saque mensal (% a.m.)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min={0.1}
+                      max={5}
+                      value={targetWithdrawalPct}
+                      onChange={(e) => setTargetWithdrawalPct(Math.max(0.05, Number(e.target.value) || 0.5))}
+                      className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[13px] tabular-nums"
+                    />
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {[0.5, 0.8, 1.0].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => setTargetWithdrawalPct(pct)}
+                          className={cn(
+                            'rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium',
+                            Math.abs(targetWithdrawalPct - pct) < 0.01
+                              ? 'border-cyan-500 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                              : 'border-app-border text-app-text-subtle hover:bg-app-surface-hover',
+                          )}
+                        >
+                          {pct.toFixed(1).replace('.', ',')}% a.m.
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/10 p-2.5 text-[12px]">
+                    <div className="text-app-text-muted">Patrimônio necessário</div>
+                    <div className="text-[16px] font-bold tabular-nums text-cyan-600 dark:text-cyan-300">
+                      {formatBRL(effectiveTargetFV)}
+                    </div>
+                    <div className="text-[10.5px] text-app-text-subtle">
+                      Para sacar {formatBRL(desiredMonthlyIncome, false)}/mês a {formatPercent(targetWithdrawalPct, 2)} a.m.
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -620,6 +822,239 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   <Area type="monotone" dataKey="netBalance" name="Saldo líquido" stroke="#10B981" fill="#10B981" fillOpacity={0.25} />
                   <Area type="monotone" dataKey="realBalance" name="Poder de compra hoje" stroke="#38BDF8" fill="#38BDF8" fillOpacity={0.18} />
                   <Area type="monotone" dataKey="totalInvested" name="Total aportado" stroke="#94a3b8" fill="#94a3b8" fillOpacity={0.12} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+
+          {/* Simulador de Saques Mensais (Pós-Acumulação / Liberdade) */}
+          <Card className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-[15px] font-bold text-app-text flex items-center gap-2">
+                  <Wallet className="h-4.5 w-4.5 text-cyan-500" />
+                  Quanto posso sacar por mês desse patrimônio?
+                </h3>
+                <p className="text-[12px] text-app-text-muted">
+                  Compare diferentes percentuais de retirada mensal (ex.: 0,5%, 1%, 2%) sobre{' '}
+                  <strong className="text-app-text tabular-nums">{formatBRL(withdrawalBaseCapital)}</strong>{' '}
+                  e veja se o dinheiro dura para sempre ou por quantos anos.
+                </p>
+              </div>
+              <div className="inline-flex flex-wrap rounded-xl border border-app-border bg-app-surface-2 p-0.5 text-[11.5px] font-semibold">
+                {(
+                  [
+                    { id: 'net_fv', label: 'Patrimônio Futuro' },
+                    { id: 'real_fv', label: 'Poder de Compra Hoje' },
+                    { id: 'custom', label: 'Outro Valor' },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setWithdrawalBaseMode(b.id)}
+                    className={cn(
+                      'rounded-lg px-2.5 py-1.5 transition-colors',
+                      withdrawalBaseMode === b.id
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-app-text-muted hover:text-app-text',
+                    )}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {withdrawalBaseMode === 'custom' && (
+              <div className="max-w-xs">
+                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                  Patrimônio acumulado para simular saques
+                </label>
+                <CurrencyInput
+                  value={customWithdrawalCapital}
+                  onChange={setCustomWithdrawalCapital}
+                />
+              </div>
+            )}
+
+            {/* Tabela / Cards comparativos: 0,33% / 0,5% / 0,8% / 1,0% / 1,5% / 2,0% */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              {withdrawalComparison.map((row) => {
+                const isSelected =
+                  withdrawalInputMode === 'percent' &&
+                  Math.abs(selectedWithdrawalPct - row.monthlyWithdrawalPct) < 0.02;
+                const statusLabel = row.preservesPurchasingPower
+                  ? 'Perpétuo real'
+                  : row.isPerpetual
+                    ? 'Perpétuo nominal'
+                    : `Dura ${row.yearsUntilDepletion} anos`;
+                return (
+                  <button
+                    key={row.monthlyWithdrawalPct}
+                    type="button"
+                    onClick={() => {
+                      setWithdrawalInputMode('percent');
+                      setSelectedWithdrawalPct(row.monthlyWithdrawalPct);
+                    }}
+                    className={cn(
+                      'rounded-xl border p-3 text-left transition-colors space-y-1',
+                      isSelected
+                        ? 'border-cyan-500 bg-cyan-500/12'
+                        : 'border-app-border bg-app-surface-2 hover:bg-app-surface-hover',
+                    )}
+                  >
+                    <div className="text-[11px] font-semibold text-app-text-muted">
+                      {formatPercent(row.monthlyWithdrawalPct, 2)} a.m.
+                    </div>
+                    <div className="text-[14.5px] font-bold tabular-nums text-app-text">
+                      {formatBRL(row.monthlyWithdrawal, false)}
+                      <span className="text-[10px] font-normal text-app-text-subtle">/mês</span>
+                    </div>
+                    <div
+                      className={cn(
+                        'text-[10.5px] font-semibold',
+                        row.preservesPurchasingPower
+                          ? 'text-emerald-500'
+                          : row.isPerpetual
+                            ? 'text-sky-500'
+                            : 'text-amber-500',
+                      )}
+                    >
+                      {statusLabel}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Controle personalizado de saque */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-xl border border-app-border bg-app-surface-2/60 p-3.5 items-end">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[11.5px] font-medium text-app-text-muted">
+                    Personalizar saque
+                  </label>
+                  <div className="inline-flex rounded-md border border-app-border bg-app-surface p-0.5 text-[10.5px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setWithdrawalInputMode('percent')}
+                      className={cn(
+                        'rounded px-2 py-0.5',
+                        withdrawalInputMode === 'percent'
+                          ? 'bg-cyan-600 text-white'
+                          : 'text-app-text-muted',
+                      )}
+                    >
+                      % a.m.
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWithdrawalInputMode('fixed')}
+                      className={cn(
+                        'rounded px-2 py-0.5',
+                        withdrawalInputMode === 'fixed'
+                          ? 'bg-cyan-600 text-white'
+                          : 'text-app-text-muted',
+                      )}
+                    >
+                      R$/mês
+                    </button>
+                  </div>
+                </div>
+                {withdrawalInputMode === 'percent' ? (
+                  <input
+                    type="number"
+                    step="0.05"
+                    min={0.05}
+                    max={10}
+                    value={selectedWithdrawalPct}
+                    onChange={(e) => setSelectedWithdrawalPct(Math.max(0.05, Number(e.target.value) || 0.5))}
+                    className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[13px] tabular-nums"
+                  />
+                ) : (
+                  <CurrencyInput
+                    value={customFixedWithdrawal}
+                    onChange={setCustomFixedWithdrawal}
+                  />
+                )}
+              </div>
+
+              <label className="flex items-center gap-2 text-[12px] text-app-text cursor-pointer py-2">
+                <input
+                  type="checkbox"
+                  checked={adjustWithdrawalInflation}
+                  onChange={(e) => setAdjustWithdrawalInflation(e.target.checked)}
+                  className="accent-cyan-600"
+                />
+                Corrigir o valor do saque pela inflação ({formatPercent(inflationPct, 1)} a.a.)
+              </label>
+
+              <div className="rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[12px] space-y-0.5">
+                <div className="flex justify-between gap-2">
+                  <span className="text-app-text-muted">Saque inicial:</span>
+                  <strong className="tabular-nums text-cyan-600 dark:text-cyan-300">
+                    {formatBRL(selectedWithdrawalAnalysis.monthlyWithdrawal)}/mês
+                  </strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-app-text-muted">Duração estimada:</span>
+                  <strong
+                    className={cn(
+                      'tabular-nums',
+                      selectedWithdrawalAnalysis.isPerpetual ? 'text-emerald-500' : 'text-amber-500',
+                    )}
+                  >
+                    {selectedWithdrawalAnalysis.isPerpetual
+                      ? 'Perpétuo (50+ anos)'
+                      : `${selectedWithdrawalAnalysis.yearsUntilDepletion} anos`}
+                  </strong>
+                </div>
+                <div className="flex justify-between gap-2 text-[11px] text-app-text-subtle">
+                  <span>Saldo após 30 anos:</span>
+                  <span className="tabular-nums">
+                    {formatBRL(selectedWithdrawalAnalysis.endingBalanceAfter30Years, false)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="h-[220px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={selectedWithdrawalAnalysis.schedule}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                  <XAxis
+                    dataKey="year"
+                    tick={{ fill: axisColor, fontSize: 11 }}
+                    tickFormatter={(y) => `${y}a`}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fill: axisColor, fontSize: 11 }}
+                    tickFormatter={(v) => formatCompactBRL(v)}
+                    axisLine={false}
+                    tickLine={false}
+                    width={66}
+                  />
+                  <Tooltip
+                    formatter={(v: number) => formatBRL(v)}
+                    labelFormatter={(y) => `Ano ${y} de saques`}
+                    contentStyle={{
+                      backgroundColor: theme === 'dark' ? '#11192a' : '#ffffff',
+                      borderColor: theme === 'dark' ? '#1e293b' : '#e2e8f0',
+                      borderRadius: '12px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="balance"
+                    name="Saldo restante"
+                    stroke="#06B6D4"
+                    fill="#06B6D4"
+                    fillOpacity={0.22}
+                  />
                 </AreaChart>
               </ResponsiveContainer>
             </div>

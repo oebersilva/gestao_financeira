@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { parseBRLInput } from '@/engine';
+import { formatDigitsAsBRL, formatNumberAsBRLInput, parseBRLInput } from '@/engine';
 import { cn } from '@/utils/id';
 
 interface CurrencyInputProps {
@@ -12,15 +12,6 @@ interface CurrencyInputProps {
   disabled?: boolean;
 }
 
-function formatInputValue(val: number): string {
-  const abs = Math.abs(val);
-  if (abs === 0) return '';
-  return abs.toLocaleString('pt-BR', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
-
 export function CurrencyInput({
   id,
   value,
@@ -30,73 +21,83 @@ export function CurrencyInput({
   className,
   disabled = false,
 }: CurrencyInputProps) {
-  const [negativeSign, setNegativeSign] = useState<boolean>(value < 0);
+  const [negativeSign, setNegativeSign] = useState<boolean>(allowNegative && value < 0);
   const [text, setText] = useState<string>(() =>
-    allowNegative
-      ? formatInputValue(value)
-      : value === 0
-        ? ''
-        : value.toFixed(2).replace('.', ','),
+    formatNumberAsBRLInput(allowNegative ? value : Math.max(0, value)),
   );
-  const [focused, setFocused] = useState(false);
 
   useEffect(() => {
-    if (!focused) {
-      if (allowNegative) {
-        setNegativeSign(value < 0);
-        setText(formatInputValue(value));
-      } else {
-        setNegativeSign(false);
-        setText(formatInputValue(Math.max(0, value)));
-      }
+    const targetVal = allowNegative ? value : Math.max(0, value);
+    if (allowNegative && targetVal < 0) {
+      setNegativeSign(true);
+    } else if (allowNegative && targetVal > 0) {
+      setNegativeSign(false);
     }
-  }, [value, focused, allowNegative]);
+    setText(formatNumberAsBRLInput(targetVal));
+  }, [value, allowNegative]);
+
+  const applySignedValue = (absValue: number, useNeg: boolean) => {
+    if (!allowNegative) {
+      onChange(absValue);
+      return;
+    }
+    onChange(useNeg && absValue > 0 ? -absValue : absValue);
+  };
 
   const handleToggleSign = () => {
     if (!allowNegative || disabled) return;
     const nextNeg = !negativeSign;
     setNegativeSign(nextNeg);
-    if (value !== 0) {
-      const abs = Math.abs(value);
+    const abs = Math.abs(value);
+    if (abs > 0) {
       onChange(nextNeg ? -abs : abs);
-    } else {
-      const parsed = parseBRLInput(text);
-      if (parsed !== null && parsed !== 0) {
-        const abs = Math.abs(parsed);
-        onChange(nextNeg ? -abs : abs);
-      }
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!allowNegative || disabled) return;
+    if (e.key === '-') {
+      e.preventDefault();
+      setNegativeSign(true);
+      const abs = Math.abs(value);
+      if (abs > 0) onChange(-abs);
+    } else if (e.key === '+') {
+      e.preventDefault();
+      setNegativeSign(false);
+      const abs = Math.abs(value);
+      if (abs > 0) onChange(abs);
     }
   };
 
   const handleChange = (raw: string) => {
-    if (allowNegative && (raw.trim().startsWith('-') || raw.trim().endsWith('-'))) {
-      setNegativeSign(true);
-    } else if (allowNegative && raw.trim().startsWith('+')) {
-      setNegativeSign(false);
-    }
-
-    const cleanedForDisplay = allowNegative ? raw : raw;
-    setText(cleanedForDisplay);
-
-    if (!raw.trim() || raw.trim() === '-' || raw.trim() === '+') {
-      onChange(0);
-      return;
-    }
-
-    const parsed = parseBRLInput(raw);
-    if (parsed !== null) {
-      if (!allowNegative && parsed < 0) return;
-      if (allowNegative) {
-        const explicitNeg = raw.trim().startsWith('-') || raw.trim().endsWith('-');
-        const explicitPos = raw.trim().startsWith('+');
-        const useNeg = explicitNeg ? true : explicitPos ? false : negativeSign;
-        setNegativeSign(useNeg);
-        const abs = Math.abs(parsed);
-        onChange(useNeg && abs > 0 ? -abs : abs);
-      } else {
-        onChange(parsed);
+    let useNeg = negativeSign;
+    if (allowNegative) {
+      if (raw.includes('-')) {
+        useNeg = true;
+        setNegativeSign(true);
+      } else if (raw.includes('+')) {
+        useNeg = false;
+        setNegativeSign(false);
       }
     }
+
+    const { value: absValue, formatted } = formatDigitsAsBRL(raw);
+    setText(formatted);
+    applySignedValue(absValue, useNeg);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text');
+    if (!pasted) return;
+    const parsed = parseBRLInput(pasted);
+    if (parsed === null) return;
+    e.preventDefault();
+
+    const useNeg = allowNegative && parsed < 0;
+    const absValue = Math.abs(parsed);
+    setNegativeSign(useNeg);
+    setText(formatNumberAsBRLInput(absValue));
+    applySignedValue(absValue, useNeg);
   };
 
   const isNegativeVisual = allowNegative && (value < 0 || negativeSign);
@@ -108,8 +109,16 @@ export function CurrencyInput({
           type="button"
           disabled={disabled}
           onClick={handleToggleSign}
-          title={isNegativeVisual ? 'Saldo negativo (clique para mudar para positivo)' : 'Saldo positivo (clique para marcar como negativo)'}
-          aria-label={isNegativeVisual ? 'Valor negativo — alternar sinal' : 'Valor positivo — alternar sinal'}
+          title={
+            isNegativeVisual
+              ? 'Saldo negativo (clique para mudar para positivo)'
+              : 'Saldo positivo (clique para marcar como negativo)'
+          }
+          aria-label={
+            isNegativeVisual
+              ? 'Valor negativo — alternar sinal'
+              : 'Valor positivo — alternar sinal'
+          }
           className={cn(
             'flex h-[38px] w-10 shrink-0 items-center justify-center rounded-xl border text-[16px] font-bold transition-colors disabled:opacity-60',
             isNegativeVisual
@@ -132,39 +141,18 @@ export function CurrencyInput({
         <input
           id={id}
           type="text"
-          inputMode={allowNegative ? 'text' : 'decimal'}
+          inputMode="numeric"
           disabled={disabled}
           value={text}
           placeholder={placeholder}
-          onFocus={() => setFocused(true)}
-          onBlur={() => {
-            setFocused(false);
-            const parsed = parseBRLInput(text);
-            if (parsed !== null && (allowNegative || parsed >= 0)) {
-              if (allowNegative) {
-                const explicitNeg = text.trim().startsWith('-') || text.trim().endsWith('-');
-                const explicitPos = text.trim().startsWith('+');
-                const useNeg = explicitNeg ? true : explicitPos ? false : negativeSign;
-                const abs = Math.abs(parsed);
-                const nextVal = useNeg && abs > 0 ? -abs : abs;
-                setNegativeSign(nextVal < 0 || (abs === 0 && useNeg));
-                onChange(nextVal);
-                setText(formatInputValue(nextVal));
-              } else {
-                onChange(parsed);
-                setText(formatInputValue(parsed));
-              }
-            } else if (!text.trim()) {
-              onChange(0);
-              setText('');
-            } else {
-              setText(formatInputValue(allowNegative ? value : Math.max(0, value)));
-            }
-          }}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           onChange={(e) => handleChange(e.target.value)}
           className={cn(
             'w-full rounded-xl border border-app-border bg-app-surface-2 py-2 pr-3 text-[13px] font-medium tabular-nums transition-colors placeholder:text-app-text-subtle focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60',
-            isNegativeVisual ? 'pl-11 text-rose-500 border-rose-500/35 focus:border-rose-500 focus:ring-rose-500/20' : 'pl-9',
+            isNegativeVisual
+              ? 'pl-11 text-rose-500 border-rose-500/35 focus:border-rose-500 focus:ring-rose-500/20'
+              : 'pl-9',
           )}
         />
       </div>

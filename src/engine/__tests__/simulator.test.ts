@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { runInvestmentSimulation, type InvestmentSimulatorInput } from '@/engine/simulator';
+import {
+  buildWithdrawalComparisonTable,
+  computeMonthlyWithdrawalAnalysis,
+  computeTargetCapitalForMonthlyIncome,
+  runInvestmentSimulation,
+  type InvestmentSimulatorInput,
+} from '@/engine/simulator';
 
 const base: InvestmentSimulatorInput = {
   mode: 'future_value',
@@ -92,5 +98,44 @@ describe('engine/simulator', () => {
     expect(taxed.estimatedTax).toBeGreaterThan(0);
     expect(taxed.netFutureValue).toBeLessThan(taxed.grossFutureValue);
     expect(taxed.realNetFutureValue).toBeLessThan(taxed.netFutureValue);
+  });
+
+  it('calcula patrimônio necessário para renda passiva mensal e compara taxas de saque', () => {
+    expect(computeTargetCapitalForMonthlyIncome(5000, 1)).toBe(500000);
+    expect(computeTargetCapitalForMonthlyIncome(5000, 0.5)).toBe(1000000);
+    expect(computeTargetCapitalForMonthlyIncome(5000, 0)).toBe(0);
+
+    // Saque de 0,4% a.m. em carteira que rende 10,5% a.a. com 4,5% inflação é perpétuo real
+    const perpetual = computeMonthlyWithdrawalAnalysis({
+      capital: 500000,
+      monthlyWithdrawalPct: 0.4,
+      annualReturnRate: 0.105,
+      annualInflation: 0.045,
+      adjustForInflation: true,
+    });
+    expect(perpetual.monthlyWithdrawal).toBe(2000);
+    expect(perpetual.isPerpetual).toBe(true);
+    expect(perpetual.preservesPurchasingPower).toBe(true);
+    expect(perpetual.monthsUntilDepletion).toBeNull();
+
+    // Saque de 2% a.m. consome o principal e termina em prazo finito
+    const depleting = computeMonthlyWithdrawalAnalysis({
+      capital: 500000,
+      monthlyWithdrawalPct: 2,
+      annualReturnRate: 0.105,
+      annualInflation: 0.045,
+      adjustForInflation: true,
+    });
+    expect(depleting.monthlyWithdrawal).toBe(10000);
+    expect(depleting.isPerpetual).toBe(false);
+    expect(depleting.monthsUntilDepletion).not.toBeNull();
+    expect(depleting.monthsUntilDepletion!).toBeGreaterThan(24);
+    expect(depleting.monthsUntilDepletion!).toBeLessThan(120);
+
+    const table = buildWithdrawalComparisonTable(500000, 0.105, 0.045);
+    expect(table).toHaveLength(6);
+    expect(table[0].monthlyWithdrawalPct).toBe(0.33);
+    expect(table[5].monthlyWithdrawalPct).toBe(2);
+    expect(table[5].monthlyWithdrawal).toBe(10000);
   });
 });

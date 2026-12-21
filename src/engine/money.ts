@@ -155,4 +155,36 @@ export function parseBRLInput(raw: string): number | null {
   }
 }
 
+/**
+ * Formata uma sequência de dígitos como moeda brasileira em centavos (estilo banco/fintech).
+ * Ex.: "5" -> { value: 0.05, formatted: "0,05" }
+ *      "500000" -> { value: 5000, formatted: "5.000,00" }
+ *      "" -> { value: 0, formatted: "" }
+ */
+export function formatDigitsAsBRL(rawDigits: string): { value: number; formatted: string } {
+  const digits = rawDigits.replace(/\D/g, '').slice(0, 14);
+  if (!digits) return { value: 0, formatted: '' };
+  const value = new Decimal(digits).dividedBy(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
+  if (value === 0) return { value: 0, formatted: '' };
+  return {
+    value,
+    formatted: value.toLocaleString('pt-BR', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }),
+  };
+}
+
+/**
+ * Formata um número monetário (valor absoluto) para exibição dentro de inputs pt-BR.
+ */
+export function formatNumberAsBRLInput(val: number): string {
+  const abs = Math.abs(val);
+  if (!Number.isFinite(abs) || abs === 0) return '';
+  return abs.toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 export { Decimal };

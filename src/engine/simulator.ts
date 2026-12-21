@@ -469,3 +469,197 @@ export function runInvestmentSimulation(
     },
   };
 }
+
+// =============================================================================
+// Meta de Renda Passiva Mensal & Simulador de Saques Mensais (Pós-Acumulação)
+// =============================================================================
+
+export interface MonthlyWithdrawalInput {
+  capital: number;
+  monthlyWithdrawalPct?: number; // ex.: 0.5 = 0,5% a.m.
+  fixedMonthlyWithdrawal?: number; // ex.: 5000 = R$ 5.000/mês
+  annualReturnRate: number; // decimal (ex.: 0.105 = 10,5% a.a.)
+  annualInflation: number; // decimal (ex.: 0.045 = 4,5% a.a.)
+  adjustForInflation?: boolean;
+  maxMonths?: number; // padrão: 600 (50 anos)
+}
+
+export interface WithdrawalSchedulePoint {
+  month: number;
+  year: number;
+  balance: number;
+  monthlyWithdrawal: number;
+}
+
+export interface MonthlyWithdrawalAnalysis {
+  capital: number;
+  monthlyWithdrawalPct: number;
+  annualWithdrawalPct: number;
+  monthlyWithdrawal: number;
+  monthlyNominalReturn: number;
+  monthlyRealReturn: number;
+  isPerpetual: boolean;
+  preservesPurchasingPower: boolean;
+  monthsUntilDepletion: number | null;
+  yearsUntilDepletion: number | null;
+  endingBalanceAfter30Years: number;
+  schedule: WithdrawalSchedulePoint[];
+}
+
+export const DEFAULT_WITHDRAWAL_RATES_PCT = [0.33, 0.5, 0.8, 1.0, 1.5, 2.0] as const;
+
+/**
+ * Calcula o patrimônio necessário para gerar uma renda passiva mensal desejada
+ * dada uma taxa percentual de saque mensal (ex.: R$ 5.000 / 1% a.m. = R$ 500.000).
+ */
+export function computeTargetCapitalForMonthlyIncome(
+  desiredMonthlyIncome: number,
+  monthlyWithdrawalRatePct: number,
+): number {
+  const income = toDecimal(desiredMonthlyIncome);
+  const ratePct = toDecimal(monthlyWithdrawalRatePct);
+  if (income.lte(0) || ratePct.lte(0)) return 0;
+  return roundMoney(income.dividedBy(ratePct.dividedBy(100)));
+}
+
+/**
+ * Analisa a sustentabilidade de saques mensais a partir de um patrimônio acumulado.
+ * Retorna se o saque é perpétuo, se preserva o poder de compra real e quando o saldo
+ * esgota (caso o saque supere os rendimentos).
+ */
+export function computeMonthlyWithdrawalAnalysis(
+  input: MonthlyWithdrawalInput,
+): MonthlyWithdrawalAnalysis {
+  const capital = Decimal.max(0, toDecimal(input.capital));
+  const annualNominal = toDecimal(input.annualReturnRate);
+  const annualInflation = toDecimal(input.annualInflation);
+  const adjustForInflation = input.adjustForInflation ?? true;
+  const maxMonths = Math.max(12, Math.min(1200, Math.round(input.maxMonths ?? 600)));
+
+  const monthlyNominalRate =
+    annualNominal.gt(-1) && !annualNominal.isZero()
+      ? convertRate(annualNominal, 'annual', 'monthly')
+      : new Decimal(0);
+  const monthlyInflationRate =
+    annualInflation.gt(-1) && !annualInflation.isZero()
+      ? convertRate(annualInflation, 'annual', 'monthly')
+      : new Decimal(0);
+  const annualRealRate =
+    annualNominal.gt(-1) && annualInflation.gt(-1)
+      ? calculateRealRate(annualNominal, annualInflation)
+      : new Decimal(0);
+  const monthlyRealRate =
+    annualRealRate.gt(-1) && !annualRealRate.isZero()
+      ? convertRate(annualRealRate, 'annual', 'monthly')
+      : new Decimal(0);
+
+  const initialWithdrawal =
+    input.fixedMonthlyWithdrawal !== undefined
+      ? Decimal.max(0, toDecimal(input.fixedMonthlyWithdrawal))
+      : capital.times(Decimal.max(0, toDecimal(input.monthlyWithdrawalPct ?? 0)).dividedBy(100));
+
+  const monthlyWithdrawalPct = capital.gt(0)
+    ? initialWithdrawal.dividedBy(capital).times(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
+    : 0;
+  const annualWithdrawalPct = capital.gt(0)
+    ? initialWithdrawal
+        .times(12)
+        .dividedBy(capital)
+        .times(100)
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+        .toNumber()
+    : 0;
+
+  const monthlyNominalReturn = roundMoney(capital.times(monthlyNominalRate));
+  const monthlyRealReturn = roundMoney(capital.times(monthlyRealRate));
+
+  let bal = capital;
+  let currentWithdrawal = initialWithdrawal;
+  let monthsUntilDepletion: number | null = null;
+  let endingBalanceAfter30Years = roundMoney(capital);
+  const schedule: WithdrawalSchedulePoint[] = [
+    { month: 0, year: 0, balance: roundMoney(capital), monthlyWithdrawal: roundMoney(initialWithdrawal) },
+  ];
+
+  const chartHorizon = 360; // 30 anos para visualização clara
+
+  for (let m = 1; m <= maxMonths; m += 1) {
+    // Rendimento do mês + saque
+    bal = bal.times(new Decimal(1).plus(monthlyNominalRate)).minus(currentWithdrawal);
+
+    if (bal.lte(0.01)) {
+      if (monthsUntilDepletion === null) {
+        monthsUntilDepletion = m;
+      }
+      bal = new Decimal(0);
+    }
+
+    if (m === chartHorizon) {
+      endingBalanceAfter30Years = roundMoney(bal);
+    }
+
+    // Registra pontos anuais (e o mês de esgotamento) até 30 anos
+    if (m <= chartHorizon && (m % 12 === 0 || m === monthsUntilDepletion)) {
+      schedule.push({
+        month: m,
+        year: Number((m / 12).toFixed(1)),
+        balance: roundMoney(bal),
+        monthlyWithdrawal: roundMoney(currentWithdrawal),
+      });
+    }
+
+    if (monthsUntilDepletion !== null && m >= chartHorizon) {
+      break;
+    }
+
+    if (adjustForInflation && !monthlyInflationRate.isZero()) {
+      currentWithdrawal = currentWithdrawal.times(new Decimal(1).plus(monthlyInflationRate));
+    }
+  }
+
+  if (maxMonths < chartHorizon) {
+    endingBalanceAfter30Years = roundMoney(bal);
+  }
+
+  const isPerpetual = monthsUntilDepletion === null;
+  const preservesPurchasingPower =
+    capital.gt(0) && initialWithdrawal.lte(Decimal.max(0, capital.times(monthlyRealRate)));
+
+  return {
+    capital: roundMoney(capital),
+    monthlyWithdrawalPct,
+    annualWithdrawalPct,
+    monthlyWithdrawal: roundMoney(initialWithdrawal),
+    monthlyNominalReturn,
+    monthlyRealReturn,
+    isPerpetual,
+    preservesPurchasingPower,
+    monthsUntilDepletion,
+    yearsUntilDepletion:
+      monthsUntilDepletion !== null
+        ? Number((monthsUntilDepletion / 12).toFixed(1))
+        : null,
+    endingBalanceAfter30Years,
+    schedule,
+  };
+}
+
+/**
+ * Gera uma tabela comparativa de saques mensais para diferentes percentuais (% a.m.).
+ */
+export function buildWithdrawalComparisonTable(
+  capital: number,
+  annualReturnRate: number,
+  annualInflation: number,
+  ratesPct: ReadonlyArray<number> = DEFAULT_WITHDRAWAL_RATES_PCT,
+): MonthlyWithdrawalAnalysis[] {
+  return ratesPct.map((pct) =>
+    computeMonthlyWithdrawalAnalysis({
+      capital,
+      monthlyWithdrawalPct: pct,
+      annualReturnRate,
+      annualInflation,
+      adjustForInflation: true,
+    }),
+  );
+}

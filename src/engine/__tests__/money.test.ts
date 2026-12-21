@@ -4,6 +4,7 @@ import {
   divMoney,
   formatBRL,
   formatCompactBRL,
+  formatDigitsAsBRL,
   formatPercent,
   mulMoney,
   parseBRLInput,
@@ -45,5 +46,14 @@ describe('engine/money', () => {
     expect(formatCompactBRL(1_500_000)).toContain('1,5M');
     expect(formatCompactBRL(42_300)).toContain('42,3k');
     expect(formatPercent(25.45, 1)).toBe('25,5%');
+  });
+
+  it('formata dígitos em centavos como moeda BRL em tempo real', () => {
+    expect(formatDigitsAsBRL('')).toEqual({ value: 0, formatted: '' });
+    expect(formatDigitsAsBRL('5')).toEqual({ value: 0.05, formatted: '0,05' });
+    expect(formatDigitsAsBRL('500')).toEqual({ value: 5, formatted: '5,00' });
+    expect(formatDigitsAsBRL('500000')).toEqual({ value: 5000, formatted: '5.000,00' });
+    expect(formatDigitsAsBRL('50000000')).toEqual({ value: 500000, formatted: '500.000,00' });
+    expect(formatDigitsAsBRL('R$ 1.234,56')).toEqual({ value: 1234.56, formatted: '1.234,56' });
   });
 });
