@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeWorkspaceLatestTimestamp,
+  decideAutoSyncAction,
+  hasMeaningfulWorkspaceData,
   mapAccountFromRow,
   mapAccountToRow,
   mapDebtFromRow,
@@ -13,7 +16,15 @@ import {
   SUPABASE_TABLES,
   toDeterministicUuid,
 } from '../repositories/supabaseSync';
-import type { Account, Debt, Investment, MonthlySnapshot, Transaction } from '@/domain/types';
+import { DEFAULT_TIMESTAMP, DEFAULT_USER_SETTINGS } from '@/domain/defaults';
+import type {
+  Account,
+  Debt,
+  Investment,
+  MonthlySnapshot,
+  Transaction,
+  WorkspaceData,
+} from '@/domain/types';
 
 const UUID_V4_OR_VALID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -213,5 +224,158 @@ describe('supabaseSync roundtrip mappers (camelCase <-> snake_case)', () => {
     expect(back.sustainablePassiveIncome).toBe(1100);
     expect(back.isManualOverride).toBe(true);
     expect(back.notes).toBe('Fechamento anual');
+  });
+});
+
+function makeEmptyWorkspace(overrides?: Partial<WorkspaceData>): WorkspaceData {
+  return {
+    settings: { ...DEFAULT_USER_SETTINGS },
+    accounts: [],
+    creditCards: [],
+    categories: [],
+    transactions: [],
+    recurrences: [],
+    debts: [],
+    debtInstallments: [],
+    investments: [],
+    investmentMovements: [],
+    milestones: [],
+    simulationScenarios: [],
+    monthlySnapshots: [],
+    ...overrides,
+  };
+}
+
+function makeAccount(updatedAt: string): Account {
+  return {
+    id: 'acc-1',
+    name: 'Conta Corrente',
+    type: 'checking',
+    purpose: 'operational',
+    initialBalance: 1000,
+    color: '#3B82F6',
+    archived: false,
+    createdAt: updatedAt,
+    updatedAt,
+  };
+}
+
+describe('auto-sync helpers (decideAutoSyncAction & timestamps)', () => {
+  it('hasMeaningfulWorkspaceData identifica corretamente workspace vazio vs preenchido', () => {
+    expect(hasMeaningfulWorkspaceData(makeEmptyWorkspace())).toBe(false);
+    expect(
+      hasMeaningfulWorkspaceData(makeEmptyWorkspace({ accounts: [makeAccount('2026-12-20T10:00:00.000Z')] })),
+    ).toBe(true);
+    expect(
+      hasMeaningfulWorkspaceData(
+        makeEmptyWorkspace({
+          settings: { ...DEFAULT_USER_SETTINGS, updatedAt: '2026-12-20T10:05:00.000Z' },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it('computeWorkspaceLatestTimestamp ignora DEFAULT_TIMESTAMP e retorna o maior updatedAt real', () => {
+    const ws = makeEmptyWorkspace({
+      categories: [
+        {
+          id: 'cat-default',
+          name: 'Salário',
+          type: 'income',
+          isEssential: false,
+          isTax: false,
+          isProvision: false,
+          color: '#10B981',
+          icon: 'Briefcase',
+          isSystem: true,
+          archived: false,
+          createdAt: DEFAULT_TIMESTAMP,
+          updatedAt: DEFAULT_TIMESTAMP,
+        },
+      ],
+    });
+    expect(computeWorkspaceLatestTimestamp(ws)).toBeNull();
+
+    const wsWithEdits = makeEmptyWorkspace({
+      accounts: [makeAccount('2026-12-20T10:00:00.000Z')],
+      settings: { ...DEFAULT_USER_SETTINGS, updatedAt: '2026-12-20T12:30:00.000Z' },
+    });
+    expect(computeWorkspaceLatestTimestamp(wsWithEdits)).toBe('2026-12-20T12:30:00.000Z');
+  });
+
+  it('decideAutoSyncAction escolhe push/pull/noop corretamente em todos os cenários', () => {
+    const empty = makeEmptyWorkspace();
+    const t1 = '2026-12-20T10:00:00.000Z';
+    const t2 = '2026-12-20T11:00:00.000Z';
+    const t3 = '2026-12-20T12:00:00.000Z';
+
+    const localT1 = makeEmptyWorkspace({ accounts: [makeAccount(t1)] });
+    const remoteT2 = makeEmptyWorkspace({ accounts: [makeAccount(t2)] });
+
+    // Local com dados e nuvem vazia -> push
+    expect(
+      decideAutoSyncAction({
+        localData: localT1,
+        remoteData: empty,
+        hasRemoteData: false,
+        lastLocalMutationAt: null,
+        lastSyncedAt: null,
+      }),
+    ).toBe('push');
+
+    // Local vazio e nuvem com dados -> pull
+    expect(
+      decideAutoSyncAction({
+        localData: empty,
+        remoteData: remoteT2,
+        hasRemoteData: true,
+        lastLocalMutationAt: null,
+        lastSyncedAt: null,
+      }),
+    ).toBe('pull');
+
+    // Ambos vazios -> noop
+    expect(
+      decideAutoSyncAction({
+        localData: empty,
+        remoteData: empty,
+        hasRemoteData: false,
+        lastLocalMutationAt: null,
+        lastSyncedAt: null,
+      }),
+    ).toBe('noop');
+
+    // Já sincronizado em t1, mas nuvem tem alteração em t2 -> pull
+    expect(
+      decideAutoSyncAction({
+        localData: localT1,
+        remoteData: remoteT2,
+        hasRemoteData: true,
+        lastLocalMutationAt: null,
+        lastSyncedAt: t1,
+      }),
+    ).toBe('pull');
+
+    // Já sincronizado em t1, local teve edição/exclusão em t3 -> push
+    expect(
+      decideAutoSyncAction({
+        localData: localT1,
+        remoteData: remoteT2,
+        hasRemoteData: true,
+        lastLocalMutationAt: t3,
+        lastSyncedAt: t1,
+      }),
+    ).toBe('push');
+
+    // Já sincronizado em t2, sem mutações locais e nuvem <= t2 -> noop
+    expect(
+      decideAutoSyncAction({
+        localData: localT1,
+        remoteData: remoteT2,
+        hasRemoteData: true,
+        lastLocalMutationAt: null,
+        lastSyncedAt: t2,
+      }),
+    ).toBe('noop');
   });
 });

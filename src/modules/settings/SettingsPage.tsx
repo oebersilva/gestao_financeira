@@ -10,6 +10,7 @@ import {
   Cloud,
   CloudUpload,
   CloudDownload,
+  RefreshCw,
   Sun,
   Moon,
 } from 'lucide-react';
@@ -38,8 +39,10 @@ export function SettingsPage() {
   const pushToast = useAppStore((s) => s.pushToast);
   const authUser = useAppStore((s) => s.authUser);
   const syncing = useAppStore((s) => s.syncing);
+  const syncError = useAppStore((s) => s.syncError);
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
   const openAuthModal = useAppStore((s) => s.openAuthModal);
+  const syncWithCloudSmart = useAppStore((s) => s.syncWithCloudSmart);
   const syncPushToCloud = useAppStore((s) => s.syncPushToCloud);
   const syncPullFromCloud = useAppStore((s) => s.syncPullFromCloud);
 
@@ -264,7 +267,7 @@ export function SettingsPage() {
                 </span>
                 <Badge variant={authUser ? 'emerald' : supabaseReady ? 'sky' : 'neutral'}>
                   {authUser
-                    ? 'Conectado'
+                    ? 'Auto-sync ativo'
                     : supabaseReady
                       ? 'Pronto para login'
                       : 'Local-First (IndexedDB)'}
@@ -278,12 +281,26 @@ export function SettingsPage() {
                       ? ` · Sync: ${new Date(lastSyncedAt).toLocaleString('pt-BR')}`
                       : ''}
                   </p>
+                  {syncError && (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                      {syncError}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={syncing || workspaceMode !== 'real'}
+                    onClick={() => void syncWithCloudSmart({ silent: false, force: true })}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 py-1.5 text-[11.5px] font-semibold text-white"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                    Sincronizar agora
+                  </button>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       disabled={syncing || workspaceMode !== 'real'}
                       onClick={() => void syncPushToCloud()}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 py-1.5 text-[11.5px] font-semibold text-white"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-app-border bg-app-surface hover:bg-app-surface-hover disabled:opacity-50 py-1.5 text-[11.5px] font-semibold"
                     >
                       <CloudUpload className="h-3.5 w-3.5" />
                       Enviar

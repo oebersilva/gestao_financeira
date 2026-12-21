@@ -14,7 +14,7 @@ import type {
   UserSettings,
   WorkspaceData,
 } from '@/domain/types';
-import { DEFAULT_USER_SETTINGS } from '@/domain/defaults';
+import { DEFAULT_TIMESTAMP, DEFAULT_USER_SETTINGS } from '@/domain/defaults';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -819,6 +819,149 @@ async function fetchActiveRows(table: string, userId: string): Promise<Record<st
   return (data as Record<string, unknown>[]) ?? [];
 }
 
+async function softDeleteRemovedRows(
+  table: string,
+  userId: string,
+  activeIds: Set<string>,
+  deletedAt: string,
+): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) throw new Error('Supabase não configurado neste ambiente.');
+
+  const { data, error } = await client
+    .from(table)
+    .select('id')
+    .eq('user_id', userId)
+    .is('deleted_at', null);
+
+  if (error) {
+    if (error.code === '42703' || /deleted_at/i.test(error.message ?? '')) {
+      return;
+    }
+    throw formatSupabaseError(error, table);
+  }
+
+  const removedIds = ((data as Array<{ id: string }> | null) ?? [])
+    .map((row) => String(row.id))
+    .filter((id) => !activeIds.has(id));
+
+  for (let i = 0; i < removedIds.length; i += UPSERT_BATCH_SIZE) {
+    const chunk = removedIds.slice(i, i + UPSERT_BATCH_SIZE);
+    const { error: delError } = await client
+      .from(table)
+      .update({ deleted_at: deletedAt, updated_at: deletedAt })
+      .eq('user_id', userId)
+      .in('id', chunk);
+
+    if (delError) {
+      if (delError.code === '42703' || /deleted_at/i.test(delError.message ?? '')) {
+        return;
+      }
+      throw formatSupabaseError(delError, table);
+    }
+  }
+}
+
+// =============================================================================
+// Helpers puros de decisão de sincronização automática
+// =============================================================================
+
+export type AutoSyncDecision = 'push' | 'pull' | 'noop';
+
+function parseIsoMs(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function hasMeaningfulWorkspaceData(data: WorkspaceData): boolean {
+  return (
+    data.accounts.length > 0 ||
+    data.transactions.length > 0 ||
+    data.debts.length > 0 ||
+    data.investments.length > 0 ||
+    data.recurrences.length > 0 ||
+    data.creditCards.length > 0 ||
+    data.simulationScenarios.length > 0 ||
+    (Boolean(data.settings.updatedAt) && data.settings.updatedAt !== DEFAULT_TIMESTAMP)
+  );
+}
+
+export function computeWorkspaceLatestTimestamp(data: WorkspaceData): string | null {
+  let latestIso: string | null = null;
+  let latestMs = 0;
+
+  const consider = (ts: string | undefined | null) => {
+    if (!ts || ts === DEFAULT_TIMESTAMP) return;
+    const ms = parseIsoMs(ts);
+    if (ms > latestMs) {
+      latestMs = ms;
+      latestIso = ts;
+    }
+  };
+
+  consider(data.settings.updatedAt);
+
+  const collections: Array<Array<{ updatedAt?: string }>> = [
+    data.accounts,
+    data.creditCards,
+    data.categories,
+    data.transactions,
+    data.recurrences,
+    data.debts,
+    data.debtInstallments,
+    data.investments,
+    data.investmentMovements,
+    data.milestones,
+    data.simulationScenarios,
+    data.monthlySnapshots,
+  ];
+
+  for (const list of collections) {
+    for (const item of list) {
+      consider(item.updatedAt);
+    }
+  }
+
+  return latestIso;
+}
+
+export function decideAutoSyncAction(params: {
+  localData: WorkspaceData;
+  remoteData: WorkspaceData | null;
+  hasRemoteData: boolean;
+  lastLocalMutationAt: string | null;
+  lastSyncedAt: string | null;
+}): AutoSyncDecision {
+  const localMeaningful = hasMeaningfulWorkspaceData(params.localData);
+  const remoteMs =
+    params.hasRemoteData && params.remoteData
+      ? parseIsoMs(computeWorkspaceLatestTimestamp(params.remoteData))
+      : 0;
+  const localDataMs = parseIsoMs(computeWorkspaceLatestTimestamp(params.localData));
+  const localMutMs = parseIsoMs(params.lastLocalMutationAt);
+  const localMs = Math.max(localDataMs, localMutMs);
+  const lastSyncMs = parseIsoMs(params.lastSyncedAt);
+  const hasUnsyncedLocal = localMutMs > 0 && localMutMs > lastSyncMs;
+
+  if (!params.hasRemoteData || !params.remoteData) {
+    return localMeaningful ? 'push' : 'noop';
+  }
+  if (!localMeaningful) {
+    return 'pull';
+  }
+  if (hasUnsyncedLocal) {
+    return localMs >= remoteMs ? 'push' : 'pull';
+  }
+  if (lastSyncMs > 0) {
+    return remoteMs > lastSyncMs ? 'pull' : 'noop';
+  }
+  if (localMs > remoteMs) {
+    return 'push';
+  }
+  return 'pull';
+}
+
 // =============================================================================
 // Operações públicas de sincronização
 // =============================================================================
@@ -861,6 +1004,8 @@ export async function pushWorkspaceToSupabase(
     throw new Error('Supabase não configurado neste ambiente.');
   }
 
+  const syncedAt = new Date().toISOString();
+
   const accountIds = new Set(data.accounts.map((a) => toDeterministicUuid(a.id, 'accounts', userId)));
   const cardIds = new Set(
     data.creditCards.map((c) => toDeterministicUuid(c.id, 'credit_cards', userId)),
@@ -880,10 +1025,16 @@ export async function pushWorkspaceToSupabase(
   const validCards = data.creditCards.filter((c) =>
     accountIds.has(toDeterministicUuid(c.paymentAccountId, 'accounts', userId)),
   );
+  const validCardIds = new Set(
+    validCards.map((c) => toDeterministicUuid(c.id, 'credit_cards', userId)),
+  );
   const validRecurrences = data.recurrences.filter(
     (r) =>
       accountIds.has(toDeterministicUuid(r.accountId, 'accounts', userId)) &&
       categoryIds.has(toDeterministicUuid(r.categoryId, 'categories', userId)),
+  );
+  const validRecurrenceIds = new Set(
+    validRecurrences.map((r) => toDeterministicUuid(r.id, 'recurrences', userId)),
   );
   const validTxs = data.transactions.filter((t) =>
     accountIds.has(toDeterministicUuid(t.accountId, 'accounts', userId)),
@@ -892,14 +1043,31 @@ export async function pushWorkspaceToSupabase(
   const validInstallments = data.debtInstallments.filter((i) =>
     debtIds.has(toDeterministicUuid(i.debtId, 'debts', userId)),
   );
+  const installmentIds = new Set(
+    validInstallments.map((i) => toDeterministicUuid(i.id, 'debt_installments', userId)),
+  );
   const validInvMovements = data.investmentMovements.filter((m) =>
     invIds.has(toDeterministicUuid(m.investmentId, 'investments', userId)),
+  );
+  const invMovementIds = new Set(
+    validInvMovements.map((m) => toDeterministicUuid(m.id, 'investment_movements', userId)),
+  );
+  const milestoneIds = new Set(
+    data.milestones.map((m) => toDeterministicUuid(m.id, 'milestones', userId)),
+  );
+  const scenarioIds = new Set(
+    data.simulationScenarios.map((s) =>
+      toDeterministicUuid(s.id, 'simulation_scenarios', userId),
+    ),
+  );
+  const snapshotIds = new Set(
+    data.monthlySnapshots.map((ms) => toDeterministicUuid(ms.id, 'monthly_snapshots', userId)),
   );
 
   // Ordem estrita de dependência de FKs
   await upsertInBatches(
     SUPABASE_TABLES.userSettings,
-    [mapSettingsToRow(data.settings, userId)],
+    [{ ...mapSettingsToRow(data.settings, userId), updated_at: syncedAt }],
     'user_id',
   );
   await upsertInBatches(
@@ -954,8 +1122,27 @@ export async function pushWorkspaceToSupabase(
     'user_id,month',
   );
 
+  // Propaga exclusões locais via soft-delete em ordem reversa de FKs
+  await softDeleteRemovedRows(SUPABASE_TABLES.monthlySnapshots, userId, snapshotIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.simulationScenarios, userId, scenarioIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.milestones, userId, milestoneIds, syncedAt);
+  await softDeleteRemovedRows(
+    SUPABASE_TABLES.investmentMovements,
+    userId,
+    invMovementIds,
+    syncedAt,
+  );
+  await softDeleteRemovedRows(SUPABASE_TABLES.investments, userId, invIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.debtInstallments, userId, installmentIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.transactions, userId, txIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.debts, userId, debtIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.recurrences, userId, validRecurrenceIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.creditCards, userId, validCardIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.categories, userId, categoryIds, syncedAt);
+  await softDeleteRemovedRows(SUPABASE_TABLES.accounts, userId, accountIds, syncedAt);
+
   return {
-    syncedAt: new Date().toISOString(),
+    syncedAt,
     counts: {
       accounts: data.accounts.length,
       categories: data.categories.length,

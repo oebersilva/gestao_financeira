@@ -3,6 +3,7 @@ import {
   Cloud,
   CloudUpload,
   CloudDownload,
+  RefreshCw,
   LogOut,
   Mail,
   Lock,
@@ -36,12 +37,14 @@ export function AuthModal() {
   const authUser = useAppStore((s) => s.authUser);
   const workspaceMode = useAppStore((s) => s.workspaceMode);
   const syncing = useAppStore((s) => s.syncing);
+  const syncError = useAppStore((s) => s.syncError);
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
 
   const signInWithPassword = useAppStore((s) => s.signInWithPassword);
   const signUpWithPassword = useAppStore((s) => s.signUpWithPassword);
   const signInWithMagicLink = useAppStore((s) => s.signInWithMagicLink);
   const signOut = useAppStore((s) => s.signOut);
+  const syncWithCloudSmart = useAppStore((s) => s.syncWithCloudSmart);
   const syncPushToCloud = useAppStore((s) => s.syncPushToCloud);
   const syncPullFromCloud = useAppStore((s) => s.syncPullFromCloud);
   const setWorkspaceMode = useAppStore((s) => s.setWorkspaceMode);
@@ -102,6 +105,14 @@ export function AuthModal() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSmartSync = async () => {
+    setInlineError(null);
+    setInlineInfo(null);
+    const res = await syncWithCloudSmart({ silent: false, force: true });
+    if (!res.ok) setInlineError(res.message);
+    else setInlineInfo(res.message);
   };
 
   const handlePush = async () => {
@@ -171,13 +182,16 @@ export function AuthModal() {
               <div className="rounded-xl border border-app-border bg-app-surface-2 p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] font-medium text-app-text-muted">Conectado como</span>
-                  <Badge variant="emerald">Sincronização ativa</Badge>
+                  <Badge variant="emerald">Sincronização automática ativa</Badge>
                 </div>
                 <p className="text-[13.5px] font-semibold text-app-text break-all">
                   {authUser.email}
                 </p>
                 <p className="text-[11.5px] text-app-text-subtle">
                   Última sincronização: {formatSyncTime(lastSyncedAt)}
+                </p>
+                <p className="text-[11px] text-app-text-muted leading-relaxed">
+                  Qualquer alteração em Dados Reais é sincronizada automaticamente. Use o mesmo e-mail no notebook e no celular.
                 </p>
               </div>
 
@@ -200,6 +214,11 @@ export function AuthModal() {
                 </div>
               )}
 
+              {syncError && !inlineError && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-[12px] text-amber-700 dark:text-amber-300">
+                  {syncError}
+                </div>
+              )}
               {inlineError && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-[12px] text-rose-600 dark:text-rose-300">
                   {inlineError}
@@ -215,29 +234,36 @@ export function AuthModal() {
                 <button
                   type="button"
                   disabled={busy || isDemo}
-                  onClick={() => void handlePush()}
+                  onClick={() => void handleSmartSync()}
                   className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2.5 text-[13px] font-semibold text-white transition-colors"
                 >
                   {syncing ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <CloudUpload className="h-4 w-4" />
+                    <RefreshCw className="h-4 w-4" />
                   )}
-                  Enviar dados locais → Nuvem
+                  Sincronizar agora
                 </button>
-                <button
-                  type="button"
-                  disabled={busy || isDemo}
-                  onClick={() => void handlePull()}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-app-border bg-app-surface-2 hover:bg-app-surface-hover disabled:opacity-50 px-4 py-2.5 text-[13px] font-semibold text-app-text transition-colors"
-                >
-                  {syncing ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <CloudDownload className="h-4 w-4" />
-                  )}
-                  Baixar dados da Nuvem → Este dispositivo
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || isDemo}
+                    onClick={() => void handlePush()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-app-border bg-app-surface-2 hover:bg-app-surface-hover disabled:opacity-50 px-3 py-2 text-[11.5px] font-semibold text-app-text transition-colors"
+                  >
+                    <CloudUpload className="h-3.5 w-3.5 shrink-0" />
+                    Enviar local → Nuvem
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || isDemo}
+                    onClick={() => void handlePull()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-app-border bg-app-surface-2 hover:bg-app-surface-hover disabled:opacity-50 px-3 py-2 text-[11.5px] font-semibold text-app-text transition-colors"
+                  >
+                    <CloudDownload className="h-3.5 w-3.5 shrink-0" />
+                    Baixar Nuvem → Local
+                  </button>
+                </div>
               </div>
 
               <div className="pt-2 border-t border-app-border flex items-center justify-between gap-2">

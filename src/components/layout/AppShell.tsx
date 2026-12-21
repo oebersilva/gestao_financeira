@@ -87,6 +87,7 @@ export function AppShell({ children }: AppShellProps) {
   const authUser = useAppStore((s) => s.authUser);
   const openAuthModal = useAppStore((s) => s.openAuthModal);
   const syncing = useAppStore((s) => s.syncing);
+  const syncError = useAppStore((s) => s.syncError);
 
   const isDemo = workspaceMode === 'demo';
   const currentTitle =
@@ -211,9 +212,23 @@ export function AppShell({ children }: AppShellProps) {
           </NavLink>
 
           {!collapsed && (
-            <div className="px-2 pt-1 text-[10.5px] text-app-text-subtle">
-              Salvo com segurança neste dispositivo
-            </div>
+            authUser && !isDemo ? (
+              <div className="px-2 pt-1 text-[10.5px] text-emerald-600 dark:text-emerald-400">
+                {syncing ? 'Sincronizando com a nuvem...' : syncError ? 'Erro no sync · clique em Nuvem' : 'Sincronização automática ativa'}
+              </div>
+            ) : !isDemo ? (
+              <button
+                type="button"
+                onClick={openAuthModal}
+                className="w-full text-left px-2 pt-1 text-[10.5px] text-app-text-subtle hover:text-sky-500 transition-colors"
+              >
+                Apenas neste aparelho · Conectar nuvem
+              </button>
+            ) : (
+              <div className="px-2 pt-1 text-[10.5px] text-app-text-subtle">
+                Modo Demonstração (isolado)
+              </div>
+            )
           )}
         </div>
       </aside>
@@ -279,18 +294,26 @@ export function AppShell({ children }: AppShellProps) {
             <button
               type="button"
               onClick={openAuthModal}
-              title={authUser ? `Conta conectada: ${authUser.email}` : 'Entrar / Sincronizar na nuvem'}
+              title={
+                syncError
+                  ? `Erro na sincronização: ${syncError}`
+                  : authUser
+                    ? `Sincronização automática ativa: ${authUser.email}`
+                    : 'Entre com sua conta para sincronizar notebook e celular'
+              }
               aria-label="Conta e sincronização em nuvem"
               className={cn(
                 'inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-[11.5px] font-semibold transition-colors',
-                authUser
-                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
-                  : 'border-app-border bg-app-surface-2 text-app-text-muted hover:bg-app-surface-hover hover:text-app-text',
+                syncError
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 hover:bg-amber-500/20'
+                  : authUser
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                    : 'border-app-border bg-app-surface-2 text-app-text-muted hover:bg-app-surface-hover hover:text-app-text',
               )}
             >
               <Cloud className={cn('h-4 w-4 shrink-0', syncing && 'animate-pulse text-sky-500')} />
               <span className="hidden md:inline max-w-[110px] truncate">
-                {authUser ? authUser.email.split('@')[0] : 'Nuvem'}
+                {syncing ? 'Sync...' : authUser ? authUser.email.split('@')[0] : 'Nuvem'}
               </span>
             </button>
 

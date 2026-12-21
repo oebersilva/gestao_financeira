@@ -226,6 +226,10 @@ export function FreedomPage() {
       pushToast('error', 'A idade alvo deve ser maior que a idade atual (até 110 anos).');
       return;
     }
+    if (swrPct < 0.5 || swrPct > 25) {
+      pushToast('error', 'Informe uma taxa de retirada entre 0,5% e 25% ao ano.');
+      return;
+    }
     await updateSettings({
       currentAge,
       targetIndependenceAge: targetAge,
@@ -388,7 +392,7 @@ export function FreedomPage() {
                 Salvar meta e idade
               </button>
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <div>
                 <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
                   Sua idade atual
@@ -431,6 +435,59 @@ export function FreedomPage() {
                 </label>
                 <CurrencyInput value={monthlyContrib} onChange={setMonthlyContrib} />
               </div>
+              <div>
+                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                  Taxa de retirada (% a.a.)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="4,0"
+                  value={swrText}
+                  onChange={(e) => {
+                    if (/^\d*[.,]?\d*$/.test(e.target.value)) setSwrText(e.target.value);
+                  }}
+                  className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-app-border bg-app-surface-2 px-3.5 py-2.5 text-[12px] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="text-app-text-muted leading-relaxed">
+                <strong className="text-app-text">Meta p/ Independência</strong> = ({formatBRL(Math.max(0, desiredIncome - socialSecurity))}/mês × 12) ÷ {formatPercent(swrPct, 1)} a.a. ={' '}
+                <strong className="text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {formatBRL(plan.requiredWealthToday)}
+                </strong>
+                {socialSecurity > 0 && (
+                  <span className="text-app-text-subtle">
+                    {' '}(já descontando {formatBRL(socialSecurity)}/mês de previdência)
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {[
+                  { label: '4% a.a. (Conservador)', value: '4' },
+                  { label: '6% a.a. (Moderado)', value: '6' },
+                  { label: '8% a.a. (Arrojado)', value: '8' },
+                ].map((preset) => {
+                  const active = Math.abs(swrPct - Number(preset.value)) < 0.05;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => setSwrText(preset.value)}
+                      className={cn(
+                        'rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap',
+                        active
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-app-border bg-app-surface text-app-text-muted hover:bg-app-surface-hover',
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </Card>
 
@@ -460,7 +517,7 @@ export function FreedomPage() {
             <KpiCard
               label="Meta p/ Independência"
               value={formatBRL(plan.requiredWealthToday)}
-              subtitle={`Em valores de hoje (retirada ${formatPercent(swrPct, 1)} a.a.)`}
+              subtitle={`${formatBRL(Math.max(0, desiredIncome - socialSecurity))}/mês × 12 ÷ ${formatPercent(swrPct, 1)} a.a.`}
               icon={Calculator}
               tone="neutral"
             />
