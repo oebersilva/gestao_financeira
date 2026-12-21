@@ -137,5 +137,12 @@ describe('engine/simulator', () => {
     expect(table[0].monthlyWithdrawalPct).toBe(0.33);
     expect(table[5].monthlyWithdrawalPct).toBe(2);
     expect(table[5].monthlyWithdrawal).toBe(10000);
+
+    // Regressão: capital zero deve preservar percentuais distintos (evita cards fantasmas 0,0%)
+    const zeroTable = buildWithdrawalComparisonTable(0, 0.105, 0.045, [0.5, 1.0, 1.5]);
+    expect(zeroTable).toHaveLength(3);
+    expect(zeroTable.map((r) => r.monthlyWithdrawalPct)).toEqual([0.5, 1, 1.5]);
+    expect(zeroTable.every((r) => r.monthlyWithdrawal === 0)).toBe(true);
+    expect(zeroTable.every((r) => r.monthsUntilDepletion === null)).toBe(true);
   });
 });

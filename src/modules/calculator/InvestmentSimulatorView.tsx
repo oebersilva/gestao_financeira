@@ -43,6 +43,7 @@ import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { HelpTip } from '@/components/ui/HelpTip';
 
 const SCENARIO_COLORS = ['#10B981', '#38BDF8', '#A855F7', '#F59E0B', '#F43F5E'];
+const WITHDRAWAL_PRESET_RATES = [0.5, 1.0, 1.5] as const;
 
 function parseDecimalInput(raw: string): number {
   const normalized = raw.replace(/\s+/g, '').replace(',', '.');
@@ -180,7 +181,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         withdrawalBaseCapital,
         annualReturnForWithdrawal,
         inflationPct / 100,
-        [0.5, 1.0, 2.0],
+        WITHDRAWAL_PRESET_RATES,
       ),
     [withdrawalBaseCapital, annualReturnForWithdrawal, inflationPct],
   );
@@ -681,7 +682,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   Quanto posso sacar por mês desse patrimônio?
                 </h3>
                 <p className="text-[12px] text-app-text-muted">
-                  Compare diferentes percentuais de retirada mensal (ex.: 0,5%, 1%, 2%) sobre{' '}
+                  Compare diferentes percentuais de retirada mensal (ex.: 0,5%, 1%, 1,5%) sobre{' '}
                   <strong className="text-app-text tabular-nums">{formatBRL(withdrawalBaseCapital)}</strong>{' '}
                   e veja se o dinheiro dura para sempre ou por quantos anos.
                 </p>
@@ -723,24 +724,28 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
               </div>
             )}
 
-            {/* Comparativo enxuto: 0,5% / 1,0% / 2,0% em uma única linha */}
+            {/* Comparativo enxuto: 0,5% / 1,0% / 1,5% em uma única linha */}
             <div className="grid grid-cols-3 gap-2">
-              {withdrawalComparison.map((row) => {
+              {withdrawalComparison.map((row, idx) => {
+                const presetPct = WITHDRAWAL_PRESET_RATES[idx];
                 const isSelected =
                   withdrawalInputMode === 'percent' &&
-                  Math.abs(selectedWithdrawalPct - row.monthlyWithdrawalPct) < 0.02;
-                const statusLabel = row.preservesPurchasingPower
-                  ? 'Perpétuo real'
-                  : row.isPerpetual
-                    ? 'Perpétuo'
-                    : `${row.yearsUntilDepletion} anos`;
+                  Math.abs(selectedWithdrawalPct - presetPct) < 0.02;
+                const statusLabel =
+                  withdrawalBaseCapital <= 0
+                    ? '—'
+                    : row.preservesPurchasingPower
+                      ? 'Perpétuo real'
+                      : row.isPerpetual
+                        ? 'Perpétuo'
+                        : `${row.yearsUntilDepletion} anos`;
                 return (
                   <button
-                    key={row.monthlyWithdrawalPct}
+                    key={`wd-preset-${presetPct}`}
                     type="button"
                     onClick={() => {
                       setWithdrawalInputMode('percent');
-                      setSelectedWithdrawalText(formatPtDecimal(row.monthlyWithdrawalPct));
+                      setSelectedWithdrawalText(formatPtDecimal(presetPct));
                     }}
                     className={cn(
                       'rounded-xl border p-2.5 text-center transition-colors space-y-0.5',
@@ -750,7 +755,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     )}
                   >
                     <div className="text-[10.5px] font-semibold text-app-text-muted">
-                      {formatPercent(row.monthlyWithdrawalPct, 1)} a.m.
+                      {formatPercent(presetPct, 1)} a.m.
                     </div>
                     <div className="text-[13px] sm:text-[14.5px] font-bold tabular-nums text-app-text leading-tight">
                       {formatBRL(row.monthlyWithdrawal, false)}
@@ -758,11 +763,13 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     <div
                       className={cn(
                         'text-[10px] font-semibold',
-                        row.preservesPurchasingPower
-                          ? 'text-emerald-500'
-                          : row.isPerpetual
-                            ? 'text-sky-500'
-                            : 'text-amber-500',
+                        withdrawalBaseCapital <= 0
+                          ? 'text-app-text-subtle'
+                          : row.preservesPurchasingPower
+                            ? 'text-emerald-500'
+                            : row.isPerpetual
+                              ? 'text-sky-500'
+                              : 'text-amber-500',
                       )}
                     >
                       {statusLabel}

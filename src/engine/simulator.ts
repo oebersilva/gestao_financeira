@@ -560,7 +560,11 @@ export function computeMonthlyWithdrawalAnalysis(
 
   const monthlyWithdrawalPct = capital.gt(0)
     ? initialWithdrawal.dividedBy(capital).times(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
-    : 0;
+    : input.monthlyWithdrawalPct !== undefined
+      ? Decimal.max(0, toDecimal(input.monthlyWithdrawalPct))
+          .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+          .toNumber()
+      : 0;
   const annualWithdrawalPct = capital.gt(0)
     ? initialWithdrawal
         .times(12)
@@ -568,7 +572,7 @@ export function computeMonthlyWithdrawalAnalysis(
         .times(100)
         .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
         .toNumber()
-    : 0;
+    : Number((monthlyWithdrawalPct * 12).toFixed(2));
 
   const monthlyNominalReturn = roundMoney(capital.times(monthlyNominalRate));
   const monthlyRealReturn = roundMoney(capital.times(monthlyRealRate));
@@ -588,7 +592,7 @@ export function computeMonthlyWithdrawalAnalysis(
     bal = bal.times(new Decimal(1).plus(monthlyNominalRate)).minus(currentWithdrawal);
 
     if (bal.lte(0.01)) {
-      if (monthsUntilDepletion === null) {
+      if (monthsUntilDepletion === null && (capital.gt(0) || initialWithdrawal.gt(0))) {
         monthsUntilDepletion = m;
       }
       bal = new Decimal(0);
