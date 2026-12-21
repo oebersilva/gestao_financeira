@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Compass,
@@ -56,6 +56,17 @@ import { HelpTip } from '@/components/ui/HelpTip';
 
 type FreedomTab = 'panel' | 'retirement' | 'withdrawals' | 'stress' | 'milestones';
 
+function parseNum(raw: string): number {
+  const normalized = raw.replace(/\s+/g, '').replace(',', '.');
+  if (!normalized || normalized === '.' || normalized === '-') return 0;
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function fmtPt(value: number): string {
+  return String(value).replace('.', ',');
+}
+
 export function FreedomPage() {
   const navigate = useNavigate();
   const data = useAppStore((s) => s.data);
@@ -82,25 +93,47 @@ export function FreedomPage() {
   const [monthlyContrib, setMonthlyContrib] = useState(
     Math.max(0, monthMetrics.monthlyInvestmentCapacity || 2500),
   );
-  const [nominalReturnPct, setNominalReturnPct] = useState(
-    Number((data.settings.expectedAnnualNominalReturn * 100).toFixed(2)),
+  const [nominalReturnText, setNominalReturnText] = useState(
+    fmtPt(Number((data.settings.expectedAnnualNominalReturn * 100).toFixed(2))),
   );
-  const [inflationPct, setInflationPct] = useState(
-    Number((data.settings.expectedAnnualInflation * 100).toFixed(2)),
+  const [inflationText, setInflationText] = useState(
+    fmtPt(Number((data.settings.expectedAnnualInflation * 100).toFixed(2))),
   );
-  const [currentAge, setCurrentAge] = useState(data.settings.currentAge);
-  const [targetAge, setTargetAge] = useState(data.settings.targetIndependenceAge);
+  const [currentAgeText, setCurrentAgeText] = useState(String(data.settings.currentAge));
+  const [targetAgeText, setTargetAgeText] = useState(String(data.settings.targetIndependenceAge));
   const [desiredIncome, setDesiredIncome] = useState(data.settings.desiredRetirementMonthlyIncome);
   const [socialSecurity, setSocialSecurity] = useState(data.settings.estimatedSocialSecurityMonthly);
-  const [swrPct, setSwrPct] = useState(Number((data.settings.safeWithdrawalRateAnnual * 100).toFixed(2)));
+  const [swrText, setSwrText] = useState(
+    fmtPt(Number((data.settings.safeWithdrawalRateAnnual * 100).toFixed(2))),
+  );
 
   // Inputs do Simulador de Retiradas (Usufruto até 100+ anos)
   const [withdrawStartWealthOverride, setWithdrawStartWealthOverride] = useState<number | null>(null);
   const [withdrawMonthly, setWithdrawMonthly] = useState(data.settings.desiredRetirementMonthlyIncome);
-  const [withdrawPctRate, setWithdrawPctRate] = useState(
-    Number((data.settings.safeWithdrawalRateAnnual * 100).toFixed(2)),
+  const [withdrawPctText, setWithdrawPctText] = useState(
+    fmtPt(Number((data.settings.safeWithdrawalRateAnnual * 100).toFixed(2))),
   );
   const [horizonAge, setHorizonAge] = useState(100);
+
+  // Sincroniza quando o perfil for alterado em Configurações
+  useEffect(() => {
+    setCurrentAgeText(String(data.settings.currentAge));
+    setTargetAgeText(String(data.settings.targetIndependenceAge));
+    setDesiredIncome(data.settings.desiredRetirementMonthlyIncome);
+    setSocialSecurity(data.settings.estimatedSocialSecurityMonthly);
+    setNominalReturnText(
+      fmtPt(Number((data.settings.expectedAnnualNominalReturn * 100).toFixed(2))),
+    );
+    setInflationText(fmtPt(Number((data.settings.expectedAnnualInflation * 100).toFixed(2))));
+    setSwrText(fmtPt(Number((data.settings.safeWithdrawalRateAnnual * 100).toFixed(2))));
+  }, [data.settings.updatedAt]);
+
+  const nominalReturnPct = parseNum(nominalReturnText);
+  const inflationPct = parseNum(inflationText);
+  const currentAge = Math.max(0, Math.round(parseNum(currentAgeText)));
+  const targetAge = Math.max(0, Math.round(parseNum(targetAgeText)));
+  const swrPct = Math.max(0.1, parseNum(swrText));
+  const withdrawPctRate = Math.max(0.1, parseNum(withdrawPctText));
 
   // Testes de estresse
   const [stressSeverity, setStressSeverity] = useState<'moderate' | 'severe'>('moderate');
@@ -185,6 +218,14 @@ export function FreedomPage() {
   );
 
   const handleSaveProfile = async () => {
+    if (currentAge < 14 || currentAge > 100) {
+      pushToast('error', 'Informe uma idade atual entre 14 e 100 anos.');
+      return;
+    }
+    if (targetAge <= currentAge || targetAge > 110) {
+      pushToast('error', 'A idade alvo deve ser maior que a idade atual (até 110 anos).');
+      return;
+    }
     await updateSettings({
       currentAge,
       targetIndependenceAge: targetAge,
@@ -327,6 +368,72 @@ export function FreedomPage() {
             </div>
           </Card>
 
+          {/* Edição direta de idade e meta de independência na 1ª aba */}
+          <Card className="p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-[14.5px] font-bold text-app-text">
+                  Sua idade e meta de independência
+                </h3>
+                <p className="text-[12px] text-app-text-muted">
+                  Altere aqui mesmo — a meta abaixo e o tempo estimado recalculam na hora.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSaveProfile()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-[12px] font-semibold text-white hover:bg-emerald-500"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Salvar meta e idade
+              </button>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                  Sua idade atual
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Ex.: 35"
+                  value={currentAgeText}
+                  onChange={(e) => {
+                    if (/^\d*$/.test(e.target.value)) setCurrentAgeText(e.target.value);
+                  }}
+                  className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                  Idade desejada (IF)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Ex.: 55"
+                  value={targetAgeText}
+                  onChange={(e) => {
+                    if (/^\d*$/.test(e.target.value)) setTargetAgeText(e.target.value);
+                  }}
+                  className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                  Renda mensal desejada
+                </label>
+                <CurrencyInput value={desiredIncome} onChange={setDesiredIncome} />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">
+                  Aporte mensal
+                </label>
+                <CurrencyInput value={monthlyContrib} onChange={setMonthlyContrib} />
+              </div>
+            </div>
+          </Card>
+
           {/* 10 Key Indicators */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
             <KpiCard
@@ -420,10 +527,13 @@ export function FreedomPage() {
                   Rentabilidade nominal (% a.a.)
                 </label>
                 <input
-                  type="number"
-                  step="0.1"
-                  value={nominalReturnPct}
-                  onChange={(e) => setNominalReturnPct(Number(e.target.value))}
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Ex.: 10,0"
+                  value={nominalReturnText}
+                  onChange={(e) => {
+                    if (/^-?\d*[.,]?\d*$/.test(e.target.value)) setNominalReturnText(e.target.value);
+                  }}
                   className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
                 />
               </div>
@@ -432,32 +542,39 @@ export function FreedomPage() {
                   Inflação estimada (% a.a.)
                 </label>
                 <input
-                  type="number"
-                  step="0.1"
-                  value={inflationPct}
-                  onChange={(e) => setInflationPct(Number(e.target.value))}
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Ex.: 4,5"
+                  value={inflationText}
+                  onChange={(e) => {
+                    if (/^\d*[.,]?\d*$/.test(e.target.value)) setInflationText(e.target.value);
+                  }}
                   className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
                 />
               </div>
               <div>
                 <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">Idade atual</label>
                 <input
-                  type="number"
-                  min={14}
-                  max={99}
-                  value={currentAge}
-                  onChange={(e) => setCurrentAge(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Ex.: 35"
+                  value={currentAgeText}
+                  onChange={(e) => {
+                    if (/^\d*$/.test(e.target.value)) setCurrentAgeText(e.target.value);
+                  }}
                   className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
                 />
               </div>
               <div>
                 <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">Idade desejada (IF)</label>
                 <input
-                  type="number"
-                  min={currentAge + 1}
-                  max={100}
-                  value={targetAge}
-                  onChange={(e) => setTargetAge(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Ex.: 55"
+                  value={targetAgeText}
+                  onChange={(e) => {
+                    if (/^\d*$/.test(e.target.value)) setTargetAgeText(e.target.value);
+                  }}
                   className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
                 />
               </div>
@@ -483,12 +600,13 @@ export function FreedomPage() {
                 </strong>
                 {' · '}Taxa segura de retirada:{' '}
                 <input
-                  type="number"
-                  step="0.2"
-                  min={1}
-                  max={10}
-                  value={swrPct}
-                  onChange={(e) => setSwrPct(Number(e.target.value))}
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="4,0"
+                  value={swrText}
+                  onChange={(e) => {
+                    if (/^\d*[.,]?\d*$/.test(e.target.value)) setSwrText(e.target.value);
+                  }}
                   className="w-16 rounded-lg border border-app-border bg-app-surface-2 px-2 py-0.5 text-[12px] tabular-nums"
                 />{' '}
                 % a.a.
@@ -602,12 +720,13 @@ export function FreedomPage() {
                 Taxa percentual anual (%)
               </label>
               <input
-                type="number"
-                step="0.2"
-                min={0.5}
-                max={15}
-                value={withdrawPctRate}
-                onChange={(e) => setWithdrawPctRate(Number(e.target.value))}
+                type="text"
+                inputMode="decimal"
+                placeholder="4,0"
+                value={withdrawPctText}
+                onChange={(e) => {
+                  if (/^\d*[.,]?\d*$/.test(e.target.value)) setWithdrawPctText(e.target.value);
+                }}
                 className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
               />
             </div>

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   FlaskConical,
@@ -45,23 +45,45 @@ export function SettingsPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Profile form
+  // Profile form (text-backed numeric fields so user can erase without stuck "0")
   const [displayName, setDisplayName] = useState(data.settings.displayName);
-  const [currentAge, setCurrentAge] = useState(data.settings.currentAge);
-  const [targetAge, setTargetAge] = useState(data.settings.targetIndependenceAge);
+  const [currentAgeText, setCurrentAgeText] = useState(String(data.settings.currentAge));
+  const [targetAgeText, setTargetAgeText] = useState(String(data.settings.targetIndependenceAge));
   const [desiredIncome, setDesiredIncome] = useState(data.settings.desiredRetirementMonthlyIncome);
-  const [nominalReturnPct, setNominalReturnPct] = useState(
-    Number((data.settings.expectedAnnualNominalReturn * 100).toFixed(2)),
+  const [nominalReturnText, setNominalReturnText] = useState(
+    String(Number((data.settings.expectedAnnualNominalReturn * 100).toFixed(2))).replace('.', ','),
   );
-  const [inflationPct, setInflationPct] = useState(
-    Number((data.settings.expectedAnnualInflation * 100).toFixed(2)),
+  const [inflationText, setInflationText] = useState(
+    String(Number((data.settings.expectedAnnualInflation * 100).toFixed(2))).replace('.', ','),
   );
-  const [swrPct, setSwrPct] = useState(
-    Number((data.settings.safeWithdrawalRateAnnual * 100).toFixed(2)),
+  const [swrText, setSwrText] = useState(
+    String(Number((data.settings.safeWithdrawalRateAnnual * 100).toFixed(2))).replace('.', ','),
   );
   const [reserveMonths, setReserveMonths] = useState<3 | 6 | 12>(
     data.settings.emergencyReserveMonths,
   );
+
+  useEffect(() => {
+    setDisplayName(data.settings.displayName);
+    setCurrentAgeText(String(data.settings.currentAge));
+    setTargetAgeText(String(data.settings.targetIndependenceAge));
+    setDesiredIncome(data.settings.desiredRetirementMonthlyIncome);
+    setNominalReturnText(
+      String(Number((data.settings.expectedAnnualNominalReturn * 100).toFixed(2))).replace('.', ','),
+    );
+    setInflationText(
+      String(Number((data.settings.expectedAnnualInflation * 100).toFixed(2))).replace('.', ','),
+    );
+    setSwrText(
+      String(Number((data.settings.safeWithdrawalRateAnnual * 100).toFixed(2))).replace('.', ','),
+    );
+    setReserveMonths(data.settings.emergencyReserveMonths);
+  }, [data.settings.updatedAt]);
+
+  const parseNum = (raw: string) => {
+    const n = Number(raw.replace(',', '.'));
+    return Number.isFinite(n) ? n : 0;
+  };
 
   // New Category form
   const [catName, setCatName] = useState('');
@@ -77,14 +99,14 @@ export function SettingsPage() {
     e.preventDefault();
     const parsed = userSettingsUpdateSchema.safeParse({
       displayName,
-      currentAge: Number(currentAge),
-      targetIndependenceAge: Number(targetAge),
+      currentAge: Math.round(parseNum(currentAgeText)),
+      targetIndependenceAge: Math.round(parseNum(targetAgeText)),
       lifeExpectancyAge: data.settings.lifeExpectancyAge,
       desiredRetirementMonthlyIncome: desiredIncome,
       estimatedSocialSecurityMonthly: data.settings.estimatedSocialSecurityMonthly,
-      expectedAnnualNominalReturn: nominalReturnPct / 100,
-      expectedAnnualInflation: inflationPct / 100,
-      safeWithdrawalRateAnnual: swrPct / 100,
+      expectedAnnualNominalReturn: parseNum(nominalReturnText) / 100,
+      expectedAnnualInflation: parseNum(inflationText) / 100,
+      safeWithdrawalRateAnnual: parseNum(swrText) / 100,
       emergencyReserveMonths: reserveMonths,
       theme,
     });
@@ -319,18 +341,26 @@ export function SettingsPage() {
             <div>
               <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">Idade atual</label>
               <input
-                type="number"
-                value={currentAge}
-                onChange={(e) => setCurrentAge(Number(e.target.value))}
+                type="text"
+                inputMode="numeric"
+                placeholder="Ex.: 35"
+                value={currentAgeText}
+                onChange={(e) => {
+                  if (/^\d*$/.test(e.target.value)) setCurrentAgeText(e.target.value);
+                }}
                 className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
               />
             </div>
             <div>
               <label className="block text-[11.5px] font-medium text-app-text-muted mb-1">Idade alvo (IF)</label>
               <input
-                type="number"
-                value={targetAge}
-                onChange={(e) => setTargetAge(Number(e.target.value))}
+                type="text"
+                inputMode="numeric"
+                placeholder="Ex.: 55"
+                value={targetAgeText}
+                onChange={(e) => {
+                  if (/^\d*$/.test(e.target.value)) setTargetAgeText(e.target.value);
+                }}
                 className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
               />
             </div>
@@ -359,10 +389,13 @@ export function SettingsPage() {
                 Taxa segura de retirada (% a.a.)
               </label>
               <input
-                type="number"
-                step="0.1"
-                value={swrPct}
-                onChange={(e) => setSwrPct(Number(e.target.value))}
+                type="text"
+                inputMode="decimal"
+                placeholder="4,0"
+                value={swrText}
+                onChange={(e) => {
+                  if (/^\d*[.,]?\d*$/.test(e.target.value)) setSwrText(e.target.value);
+                }}
                 className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
               />
             </div>
@@ -371,10 +404,13 @@ export function SettingsPage() {
                 Rentabilidade nominal (% a.a.)
               </label>
               <input
-                type="number"
-                step="0.1"
-                value={nominalReturnPct}
-                onChange={(e) => setNominalReturnPct(Number(e.target.value))}
+                type="text"
+                inputMode="decimal"
+                placeholder="10,0"
+                value={nominalReturnText}
+                onChange={(e) => {
+                  if (/^-?\d*[.,]?\d*$/.test(e.target.value)) setNominalReturnText(e.target.value);
+                }}
                 className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
               />
             </div>
@@ -383,10 +419,13 @@ export function SettingsPage() {
                 Inflação estimada (% a.a.)
               </label>
               <input
-                type="number"
-                step="0.1"
-                value={inflationPct}
-                onChange={(e) => setInflationPct(Number(e.target.value))}
+                type="text"
+                inputMode="decimal"
+                placeholder="4,5"
+                value={inflationText}
+                onChange={(e) => {
+                  if (/^\d*[.,]?\d*$/.test(e.target.value)) setInflationText(e.target.value);
+                }}
                 className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[13px] tabular-nums"
               />
             </div>
