@@ -113,6 +113,26 @@ function toOptStr(value: unknown): string | undefined {
   return String(value);
 }
 
+function toOptDate(value: string | undefined | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return match ? match[1] : null;
+}
+
+function toOptMonth(value: string | undefined | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  return /^\d{4}-\d{2}$/.test(trimmed) ? trimmed : null;
+}
+
+function toOptIso(value: string | undefined | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+
 // =============================================================================
 // Mappers camelCase <-> snake_case (todas as 13 entidades)
 // =============================================================================
@@ -302,7 +322,7 @@ export function mapRecurrenceToRow(r: Recurrence, userId: string): Record<string
     account_id: toDeterministicUuid(r.accountId, 'accounts', userId),
     category_id: toDeterministicUuid(r.categoryId, 'categories', userId),
     start_date: r.startDate,
-    end_date: r.endDate ?? null,
+    end_date: toOptDate(r.endDate),
     active: r.active,
     notes: r.notes ?? null,
     created_at: r.createdAt,
@@ -421,14 +441,14 @@ export function mapTransactionToRow(
     tax_amount: t.taxAmount ?? null,
     provision_amount: t.provisionAmount ?? null,
     date: t.date,
-    due_date: t.dueDate ?? null,
-    paid_at: t.paidAt ?? null,
+    due_date: toOptDate(t.dueDate),
+    paid_at: toOptDate(t.paidAt),
     account_id: toDeterministicUuid(t.accountId, 'accounts', userId),
     destination_account_id:
       destId && (!validRefs?.accountIds || validRefs.accountIds.has(destId)) ? destId : null,
     credit_card_id:
       cardId && (!validRefs?.cardIds || validRefs.cardIds.has(cardId)) ? cardId : null,
-    invoice_month: t.invoiceMonth ?? null,
+    invoice_month: toOptMonth(t.invoiceMonth),
     category_id:
       catId && (!validRefs?.categoryIds || validRefs.categoryIds.has(catId)) ? catId : null,
     recurrence_id:
@@ -436,7 +456,7 @@ export function mapTransactionToRow(
     debt_installment_id: t.debtInstallmentId
       ? toDeterministicUuid(t.debtInstallmentId, 'debt_installments', userId)
       : null,
-    competence_month: t.competenceMonth ?? null,
+    competence_month: toOptMonth(t.competenceMonth),
     import_hash: t.importHash?.trim() || null,
     tags: t.tags ?? [],
     notes: t.notes ?? null,
@@ -490,7 +510,7 @@ export function mapDebtInstallmentToRow(
     debt_id: toDeterministicUuid(i.debtId, 'debts', userId),
     installment_number: Math.max(1, i.installmentNumber),
     due_date: i.dueDate,
-    paid_at: i.paidAt ?? null,
+    paid_at: toOptDate(i.paidAt),
     principal_amount: i.principalAmount,
     interest_amount: i.interestAmount,
     fee_amount: i.feeAmount,
@@ -547,14 +567,14 @@ export function mapInvestmentToRow(
     liquidity: inv.liquidity,
     indexer: inv.indexer ?? null,
     contracted_rate: inv.contractedRate ?? null,
-    maturity_date: inv.maturityDate ?? null,
+    maturity_date: toOptDate(inv.maturityDate),
     quantity: Math.max(0, inv.quantity),
     average_cost: Math.max(0, inv.averageCost),
     current_market_value: Math.max(0, inv.currentMarketValue),
     total_contributed: Math.max(0, inv.totalContributed),
     total_redeemed: Math.max(0, inv.totalRedeemed),
     total_dividends_received: Math.max(0, inv.totalDividendsReceived),
-    price_updated_at: inv.priceUpdatedAt ?? null,
+    price_updated_at: toOptIso(inv.priceUpdatedAt),
     notes: inv.notes ?? null,
     created_at: inv.createdAt,
     updated_at: inv.updatedAt,
@@ -652,10 +672,10 @@ export function mapMilestoneToRow(m: Milestone, userId: string): Record<string, 
     type: m.type,
     target_amount: m.targetAmount,
     current_amount_override: m.currentAmountOverride ?? null,
-    target_date: m.targetDate ?? null,
+    target_date: toOptDate(m.targetDate),
     purpose: m.purpose ?? null,
     is_system: m.isSystem,
-    achieved_at: m.achievedAt ?? null,
+    achieved_at: toOptIso(m.achievedAt),
     notes: m.notes ?? null,
     created_at: m.createdAt,
     updated_at: m.updatedAt,
@@ -1410,6 +1430,18 @@ export interface SchemaReadinessResult {
   configured: boolean;
   ready: boolean;
   message: string;
+}
+
+export async function fetchRemoteSyncRevision(userId: string): Promise<string | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  const { data, error } = await client
+    .from(SUPABASE_TABLES.userSettings)
+    .select('updated_at')
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (error) return null;
+  return data && typeof data.updated_at === 'string' ? data.updated_at : null;
 }
 
 export async function checkSupabaseSchemaReady(): Promise<SchemaReadinessResult> {

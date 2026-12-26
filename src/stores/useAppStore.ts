@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   computeWorkspaceLatestTimestamp,
+  fetchRemoteSyncRevision,
   getFinanceRepository,
   getSupabaseClient,
   isSupabaseConfigured,
@@ -11,7 +12,7 @@ import {
   SUPABASE_TABLES,
   type PendingCloudDelete,
 } from '@/data/repositories';
-import { DEFAULT_USER_SETTINGS } from '@/domain/defaults';
+import { DEFAULT_CATEGORIES, DEFAULT_MILESTONES, DEFAULT_USER_SETTINGS } from '@/domain/defaults';
 import type {
   Account,
   Category,
@@ -49,6 +50,7 @@ const STORAGE_THEME_KEY = 'pfi_theme_mode';
 const STORAGE_LAST_SYNC_PREFIX = 'pfi_last_sync_';
 const STORAGE_LAST_LOCAL_MUTATION_KEY = 'pfi_last_local_mutation_real';
 const STORAGE_PENDING_DELETES_KEY = 'pfi_pending_deletes_real';
+const STORAGE_LAST_AUTH_USER_KEY = 'pfi_last_auth_user_id';
 export const STORAGE_MONTHLY_RESERVE_GOAL_KEY = 'pfi_monthly_reserve_goal';
 
 let authListenerRegistered = false;
@@ -57,8 +59,9 @@ let autoPushTimer: number | null = null;
 let autoPushQueued = false;
 let syncInFlight = false;
 let lastFocusSyncAtMs = 0;
-const AUTO_PUSH_DEBOUNCE_MS = 400;
-const FOCUS_SYNC_COOLDOWN_MS = 15_000;
+const AUTO_PUSH_DEBOUNCE_MS = 150;
+const FOCUS_SYNC_COOLDOWN_MS = 2_000;
+const LIVE_POLL_INTERVAL_MS = 10_000;
 
 export interface AuthUserInfo {
   id: string;
@@ -202,6 +205,8 @@ interface AppStoreState {
   signInWithPassword: (email: string, password: string) => Promise<ActionResult>;
   signUpWithPassword: (email: string, password: string) => Promise<ActionResult>;
   signInWithMagicLink: (email: string) => Promise<ActionResult>;
+  resetPasswordForEmail: (email: string) => Promise<ActionResult>;
+  updatePassword: (newPassword: string) => Promise<ActionResult>;
   signOut: () => Promise<void>;
   syncWithCloudSmart: (opts?: { silent?: boolean; force?: boolean }) => Promise<ActionResult>;
   syncPushToCloud: () => Promise<ActionResult>;
@@ -329,6 +334,32 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     }, AUTO_PUSH_DEBOUNCE_MS);
   };
 
+  const prepareLocalWorkspaceForUser = async (userId: string) => {
+    if (typeof window === 'undefined') return;
+    const prevUserId = window.localStorage.getItem(STORAGE_LAST_AUTH_USER_KEY);
+    if (prevUserId && prevUserId !== userId) {
+      // Usuário diferente entrou neste aparelho: limpa o banco local real para não vazar dados do usuário anterior
+      const repo = getFinanceRepository('real');
+      await repo.importBackup({
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        workspaceMode: 'real',
+        data: {
+          ...emptyData,
+          settings: { ...DEFAULT_USER_SETTINGS },
+          categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+          milestones: DEFAULT_MILESTONES.map((m) => ({ ...m })),
+        },
+      });
+      writeLastLocalMutationAt(null);
+      clearPendingDeletes();
+      if (get().workspaceMode === 'real') {
+        await get().refreshData();
+      }
+    }
+    window.localStorage.setItem(STORAGE_LAST_AUTH_USER_KEY, userId);
+  };
+
   const runSilentBackgroundPush = async () => {
     const { workspaceMode, authUser, supabaseConfigured } = get();
     if (workspaceMode !== 'real' || !authUser || !supabaseConfigured) return;
@@ -355,6 +386,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const msg =
         err instanceof Error ? err.message : 'Falha na sincronização automática.';
       set({ syncing: false, syncError: msg });
+      get().pushToast('error', `Erro ao salvar no Supabase: ${msg}`);
     } finally {
       syncInFlight = false;
       if (autoPushQueued) {
@@ -433,6 +465,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           const { data: sessionData } = await client.auth.getSession();
           const u = sessionData.session?.user;
           if (u?.id) {
+            await prepareLocalWorkspaceForUser(u.id);
             authUser = { id: u.id, email: u.email ?? '' };
             lastSyncedAt = readLastSyncedAt(u.id);
           }
@@ -484,6 +517,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             void get().syncWithCloudSmart({ silent: true, force: true });
           }
         });
+        window.setInterval(() => {
+          const { authUser: currentUser, workspaceMode: currentMode, supabaseConfigured: isCfg } =
+            get();
+          if (
+            !isCfg ||
+            !currentUser ||
+            currentMode !== 'real' ||
+            document.visibilityState !== 'visible' ||
+            syncInFlight ||
+            autoPushTimer !== null
+          ) {
+            return;
+          }
+          void (async () => {
+            const remoteRev = await fetchRemoteSyncRevision(currentUser.id);
+            if (!remoteRev) return;
+            const localRev = readLastSyncedAt(currentUser.id);
+            if (remoteRev !== localRev) {
+              void get().syncWithCloudSmart({ silent: true, force: true });
+            }
+          })();
+        }, LIVE_POLL_INTERVAL_MS);
       }
 
       set({ data, authUser, lastSyncedAt, initialized: true, loading: false });
@@ -513,6 +568,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       return { ok: false, message: msg };
     }
     if (data.user) {
+      await prepareLocalWorkspaceForUser(data.user.id);
       set({
         authUser: { id: data.user.id, email: data.user.email ?? email },
         lastSyncedAt: readLastSyncedAt(data.user.id),
@@ -532,6 +588,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const { data, error } = await client.auth.signUp({ email, password });
     if (error) return { ok: false, message: error.message };
     if (data.session?.user) {
+      await prepareLocalWorkspaceForUser(data.session.user.id);
       set({
         authUser: { id: data.session.user.id, email: data.session.user.email ?? email },
         lastSyncedAt: readLastSyncedAt(data.session.user.id),
@@ -562,6 +619,33 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       ok: true,
       message: 'Link enviado! Abra seu e-mail e clique no link para entrar automaticamente.',
     };
+  },
+
+  resetPasswordForEmail: async (email) => {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, message: 'Supabase não configurado neste ambiente.' };
+    const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await client.auth.resetPasswordForEmail(
+      email,
+      redirectTo ? { redirectTo } : undefined,
+    );
+    if (error) return { ok: false, message: error.message };
+    return {
+      ok: true,
+      message: 'Enviamos um e-mail com o link para redefinir sua senha.',
+    };
+  },
+
+  updatePassword: async (newPassword) => {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, message: 'Supabase não configurado neste ambiente.' };
+    if (newPassword.length < 6) {
+      return { ok: false, message: 'A nova senha precisa ter pelo menos 6 caracteres.' };
+    }
+    const { error } = await client.auth.updateUser({ password: newPassword });
+    if (error) return { ok: false, message: error.message };
+    get().pushToast('success', 'Senha alterada com sucesso!');
+    return { ok: true, message: 'Senha atualizada com sucesso.' };
   },
 
   signOut: async () => {

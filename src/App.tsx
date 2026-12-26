@@ -5,6 +5,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { ToastContainer } from '@/components/ui/ToastContainer';
 import { TransactionFormModal } from '@/modules/transactions/TransactionFormModal';
 import { AuthModal } from '@/modules/auth/AuthModal';
+import { AuthPage } from '@/modules/auth/AuthPage';
 
 const DashboardPage = lazy(() =>
   import('@/modules/dashboard/DashboardPage').then((m) => ({ default: m.DashboardPage })),
@@ -44,6 +45,9 @@ export function App() {
   const initialized = useAppStore((s) => s.initialized);
   const loading = useAppStore((s) => s.loading);
   const error = useAppStore((s) => s.error);
+  const supabaseConfigured = useAppStore((s) => s.supabaseConfigured);
+  const authUser = useAppStore((s) => s.authUser);
+  const workspaceMode = useAppStore((s) => s.workspaceMode);
   const quickTxModal = useAppStore((s) => s.quickTxModal);
   const closeQuickTxModal = useAppStore((s) => s.closeQuickTxModal);
 
@@ -70,6 +74,15 @@ export function App() {
           <p className="text-[13px] text-app-text-muted">{error}</p>
         </div>
       </div>
+    );
+  }
+
+  if (initialized && supabaseConfigured && !authUser && workspaceMode === 'real') {
+    return (
+      <>
+        <AuthPage />
+        <ToastContainer />
+      </>
     );
   }
 

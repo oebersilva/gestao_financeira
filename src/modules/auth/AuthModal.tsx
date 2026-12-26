@@ -45,6 +45,7 @@ export function AuthModal() {
   const signInWithPassword = useAppStore((s) => s.signInWithPassword);
   const signUpWithPassword = useAppStore((s) => s.signUpWithPassword);
   const signInWithMagicLink = useAppStore((s) => s.signInWithMagicLink);
+  const updatePassword = useAppStore((s) => s.updatePassword);
   const signOut = useAppStore((s) => s.signOut);
   const syncWithCloudSmart = useAppStore((s) => s.syncWithCloudSmart);
   const syncPushToCloud = useAppStore((s) => s.syncPushToCloud);
@@ -58,6 +59,8 @@ export function AuthModal() {
   const [submitting, setSubmitting] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [inlineInfo, setInlineInfo] = useState<string | null>(null);
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
 
   if (!open) return null;
 
@@ -140,6 +143,24 @@ export function AuthModal() {
     const res = await restoreCloudTrash();
     if (!res.ok) setInlineError(res.message);
     else setInlineInfo(res.message);
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInlineError(null);
+    setInlineInfo(null);
+    setSubmitting(true);
+    try {
+      const res = await updatePassword(newPassword);
+      if (!res.ok) setInlineError(res.message);
+      else {
+        setInlineInfo(res.message);
+        setNewPassword('');
+        setShowChangePassword(false);
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -294,19 +315,59 @@ export function AuthModal() {
                 </button>
               </div>
 
-              <div className="pt-2 border-t border-app-border flex items-center justify-between gap-2">
-                <p className="text-[11px] text-app-text-subtle">
-                  Seus dados são isolados por usuário (RLS).
-                </p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void signOut()}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-rose-500 hover:bg-rose-500/10 transition-colors"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Sair da conta
-                </button>
+              <div className="pt-2 border-t border-app-border space-y-2.5">
+                {showChangePassword ? (
+                  <form onSubmit={handleUpdatePassword} className="space-y-2">
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Nova senha (mín. 6 caracteres)"
+                      className="w-full rounded-xl border border-app-border bg-app-surface-2 px-3 py-2 text-[12.5px] text-app-text focus:outline-none focus:border-emerald-500"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="flex-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 py-1.5 text-[12px] font-semibold text-white"
+                      >
+                        Salvar senha
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowChangePassword(false);
+                          setNewPassword('');
+                        }}
+                        className="rounded-lg border border-app-border px-3 py-1.5 text-[12px] font-medium text-app-text-muted hover:bg-app-surface-hover"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowChangePassword(true)}
+                      className="text-[11.5px] font-medium text-sky-500 hover:underline"
+                    >
+                      Alterar senha
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void signOut()}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-rose-500 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      Sair da conta
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           ) : (

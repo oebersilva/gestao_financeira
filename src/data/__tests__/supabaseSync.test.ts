@@ -593,4 +593,52 @@ describe('auto-sync helpers (decideAutoSyncAction & timestamps)', () => {
       }),
     ).toBe('push');
   });
+
+  it('converte strings vazias em campos opcionais de data/mês/timestamp para null', () => {
+    const txRow = mapTransactionToRow(
+      {
+        id: 'tx-empty-dates',
+        description: 'Teste',
+        type: 'expense',
+        status: 'paid',
+        amount: 100,
+        date: '2026-12-10',
+        dueDate: '',
+        paidAt: '',
+        invoiceMonth: '',
+        competenceMonth: '',
+        accountId: 'acc-1',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      USER_A,
+    );
+    expect(txRow.due_date).toBeNull();
+    expect(txRow.paid_at).toBeNull();
+    expect(txRow.invoice_month).toBeNull();
+    expect(txRow.competence_month).toBeNull();
+
+    const invRow = mapInvestmentToRow(
+      {
+        id: 'inv-empty-dates',
+        name: 'CDB',
+        assetClass: 'cdb',
+        purpose: 'retirement',
+        liquidity: 'daily',
+        maturityDate: '',
+        priceUpdatedAt: '',
+        quantity: 1,
+        averageCost: 1000,
+        currentMarketValue: 1000,
+        totalContributed: 1000,
+        totalRedeemed: 0,
+        totalDividendsReceived: 0,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      USER_A,
+    );
+    expect(invRow.maturity_date).toBeNull();
+    expect(invRow.price_updated_at).toBeNull();
+  });
 });
