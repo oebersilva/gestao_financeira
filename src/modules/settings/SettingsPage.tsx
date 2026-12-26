@@ -41,10 +41,12 @@ export function SettingsPage() {
   const syncing = useAppStore((s) => s.syncing);
   const syncError = useAppStore((s) => s.syncError);
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
+  const deletedCloudCount = useAppStore((s) => s.deletedCloudCount);
   const openAuthModal = useAppStore((s) => s.openAuthModal);
   const syncWithCloudSmart = useAppStore((s) => s.syncWithCloudSmart);
   const syncPushToCloud = useAppStore((s) => s.syncPushToCloud);
   const syncPullFromCloud = useAppStore((s) => s.syncPullFromCloud);
+  const restoreCloudTrash = useAppStore((s) => s.restoreCloudTrash);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -315,6 +317,20 @@ export function SettingsPage() {
                       Baixar
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    disabled={syncing || workspaceMode !== 'real'}
+                    onClick={() => void restoreCloudTrash()}
+                    className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[11.5px] font-semibold disabled:opacity-50 ${
+                      deletedCloudCount > 0
+                        ? 'border-sky-500/45 bg-sky-500/15 text-sky-700 dark:text-sky-200 hover:bg-sky-500/25'
+                        : 'border-app-border bg-app-surface text-app-text-muted hover:bg-app-surface-hover'
+                    }`}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Restaurar lixeira da nuvem
+                    {deletedCloudCount > 0 ? ` (${deletedCloudCount})` : ''}
+                  </button>
                   <button
                     type="button"
                     onClick={openAuthModal}

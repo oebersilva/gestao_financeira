@@ -1,12 +1,15 @@
 import { create } from 'zustand';
 import {
   computeWorkspaceLatestTimestamp,
-  decideAutoSyncAction,
   getFinanceRepository,
   getSupabaseClient,
   isSupabaseConfigured,
+  mergeWorkspaceData,
   pullWorkspaceFromSupabase,
   pushWorkspaceToSupabase,
+  restoreSoftDeletedCloudRecords,
+  SUPABASE_TABLES,
+  type PendingCloudDelete,
 } from '@/data/repositories';
 import { DEFAULT_USER_SETTINGS } from '@/domain/defaults';
 import type {
@@ -45,6 +48,7 @@ const STORAGE_MODE_KEY = 'pfi_workspace_mode';
 const STORAGE_THEME_KEY = 'pfi_theme_mode';
 const STORAGE_LAST_SYNC_PREFIX = 'pfi_last_sync_';
 const STORAGE_LAST_LOCAL_MUTATION_KEY = 'pfi_last_local_mutation_real';
+const STORAGE_PENDING_DELETES_KEY = 'pfi_pending_deletes_real';
 export const STORAGE_MONTHLY_RESERVE_GOAL_KEY = 'pfi_monthly_reserve_goal';
 
 let authListenerRegistered = false;
@@ -88,6 +92,45 @@ function writeLastLocalMutationAt(iso: string | null): void {
   } else {
     window.localStorage.setItem(STORAGE_LAST_LOCAL_MUTATION_KEY, iso);
   }
+}
+
+function readPendingDeletes(): PendingCloudDelete[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_PENDING_DELETES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingCloudDelete[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingDeletes(entries: PendingCloudDelete[]): void {
+  if (typeof window === 'undefined') return;
+  if (entries.length === 0) {
+    window.localStorage.removeItem(STORAGE_PENDING_DELETES_KEY);
+  } else {
+    window.localStorage.setItem(STORAGE_PENDING_DELETES_KEY, JSON.stringify(entries));
+  }
+}
+
+function addPendingDeletes(entries: Array<Omit<PendingCloudDelete, 'deletedAt'>>): void {
+  if (entries.length === 0) return;
+  const now = new Date().toISOString();
+  const current = readPendingDeletes();
+  const byKey = new Map<string, PendingCloudDelete>();
+  for (const item of current) {
+    byKey.set(`${item.table}:${item.rawId}`, item);
+  }
+  for (const entry of entries) {
+    byKey.set(`${entry.table}:${entry.rawId}`, { ...entry, deletedAt: now });
+  }
+  writePendingDeletes(Array.from(byKey.values()));
+}
+
+function clearPendingDeletes(): void {
+  writePendingDeletes([]);
 }
 
 function readInitialMode(): WorkspaceMode {
@@ -150,6 +193,7 @@ interface AppStoreState {
   syncing: boolean;
   syncError: string | null;
   lastSyncedAt: string | null;
+  deletedCloudCount: number;
 
   // Actions
   init: () => Promise<void>;
@@ -162,6 +206,7 @@ interface AppStoreState {
   syncWithCloudSmart: (opts?: { silent?: boolean; force?: boolean }) => Promise<ActionResult>;
   syncPushToCloud: () => Promise<ActionResult>;
   syncPullFromCloud: () => Promise<ActionResult>;
+  restoreCloudTrash: () => Promise<ActionResult>;
   refreshData: () => Promise<void>;
   setWorkspaceMode: (mode: WorkspaceMode) => Promise<void>;
   setTheme: (theme: ThemeMode) => Promise<void>;
@@ -291,13 +336,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       autoPushQueued = true;
       return;
     }
+    // Trava de segurança: se este aparelho nunca fez merge com a nuvem, faz merge primeiro!
+    if (!readLastSyncedAt(authUser.id)) {
+      void get().syncWithCloudSmart({ silent: true, force: true });
+      return;
+    }
     syncInFlight = true;
     set({ syncing: true, syncError: null });
     try {
       const freshData = await getFinanceRepository('real').loadAll();
-      const result = await pushWorkspaceToSupabase(freshData, authUser.id);
+      const pendingDeletes = readPendingDeletes();
+      const result = await pushWorkspaceToSupabase(freshData, authUser.id, pendingDeletes);
       writeLastSyncedAt(authUser.id, result.syncedAt);
       writeLastLocalMutationAt(null);
+      clearPendingDeletes();
       set({ syncing: false, lastSyncedAt: result.syncedAt, syncError: null });
     } catch (err) {
       const msg =
@@ -348,6 +400,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   syncing: false,
   syncError: null,
   lastSyncedAt: null,
+  deletedCloudCount: 0,
 
   pushToast: (type, message) => {
     const id = createId('toast');
@@ -563,45 +616,47 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const repo = getFinanceRepository('real');
       const localData = await repo.loadAll();
       const pulled = await pullWorkspaceFromSupabase(authUser.id);
+      const pendingDeletes = readPendingDeletes();
 
-      const decision = decideAutoSyncAction({
+      set({ deletedCloudCount: pulled.deletedCount });
+
+      const { merged, localHadChangesToPush } = mergeWorkspaceData({
         localData,
         remoteData: pulled.data,
-        hasRemoteData: pulled.hasRemoteData,
-        lastLocalMutationAt: readLastLocalMutationAt(),
-        lastSyncedAt: readLastSyncedAt(authUser.id),
+        userId: authUser.id,
+        remoteTombstones: pulled.tombstones,
+        pendingDeletes,
       });
 
-      if (decision === 'push') {
-        const res = await pushWorkspaceToSupabase(localData, authUser.id);
+      await repo.importBackup({
+        schemaVersion: 1,
+        exportedAt: pulled.syncedAt,
+        workspaceMode: 'real',
+        data: merged,
+      });
+      await get().refreshData();
+
+      const shouldPush =
+        localHadChangesToPush ||
+        Boolean(readLastLocalMutationAt()) ||
+        !pulled.hasRemoteData;
+
+      if (shouldPush) {
+        const res = await pushWorkspaceToSupabase(merged, authUser.id, pendingDeletes);
         writeLastSyncedAt(authUser.id, res.syncedAt);
         writeLastLocalMutationAt(null);
+        clearPendingDeletes();
         set({ syncing: false, lastSyncedAt: res.syncedAt, syncError: null });
-        if (!silent) get().pushToast('success', 'Dados locais enviados para a nuvem!');
-        return { ok: true, message: 'Dados locais enviados para a nuvem!' };
+        if (!silent) get().pushToast('success', 'Dados mesclados e sincronizados com a nuvem!');
+        return { ok: true, message: 'Dados mesclados e sincronizados com a nuvem!' };
       }
 
-      if (decision === 'pull') {
-        await repo.importBackup({
-          schemaVersion: 1,
-          exportedAt: pulled.syncedAt,
-          workspaceMode: 'real',
-          data: pulled.data,
-        });
-        await get().refreshData();
-        const effectiveSyncTs = computeWorkspaceLatestTimestamp(pulled.data) ?? pulled.syncedAt;
-        writeLastSyncedAt(authUser.id, effectiveSyncTs);
-        writeLastLocalMutationAt(null);
-        set({ syncing: false, lastSyncedAt: effectiveSyncTs, syncError: null });
-        if (!silent) get().pushToast('success', 'Dados atualizados a partir da nuvem!');
-        return { ok: true, message: 'Dados atualizados a partir da nuvem!' };
-      }
-
-      const currentSync = readLastSyncedAt(authUser.id) ?? pulled.syncedAt;
-      writeLastSyncedAt(authUser.id, currentSync);
-      set({ syncing: false, lastSyncedAt: currentSync, syncError: null });
-      if (!silent) get().pushToast('info', 'Seus dados já estão sincronizados com a nuvem.');
-      return { ok: true, message: 'Seus dados já estão sincronizados.' };
+      const effectiveSyncTs = computeWorkspaceLatestTimestamp(pulled.data) ?? pulled.syncedAt;
+      writeLastSyncedAt(authUser.id, effectiveSyncTs);
+      writeLastLocalMutationAt(null);
+      set({ syncing: false, lastSyncedAt: effectiveSyncTs, syncError: null });
+      if (!silent) get().pushToast('success', 'Dados atualizados com a nuvem!');
+      return { ok: true, message: 'Dados atualizados com a nuvem!' };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falha ao sincronizar com a nuvem.';
       set({ syncing: false, syncError: msg });
@@ -638,9 +693,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     set({ syncing: true, syncError: null });
     try {
       const freshData = await getFinanceRepository('real').loadAll();
-      const result = await pushWorkspaceToSupabase(freshData, authUser.id);
+      const pendingDeletes = readPendingDeletes();
+      const result = await pushWorkspaceToSupabase(freshData, authUser.id, pendingDeletes);
       writeLastSyncedAt(authUser.id, result.syncedAt);
       writeLastLocalMutationAt(null);
+      clearPendingDeletes();
       set({ syncing: false, lastSyncedAt: result.syncedAt, syncError: null });
       const msg = 'Dados reais enviados para a nuvem com sucesso!';
       get().pushToast('success', msg);
@@ -681,6 +738,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     set({ syncing: true, syncError: null });
     try {
       const pulled = await pullWorkspaceFromSupabase(authUser.id);
+      set({ deletedCloudCount: pulled.deletedCount });
       if (!pulled.hasRemoteData) {
         set({ syncing: false });
         const msg =
@@ -689,22 +747,107 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return { ok: false, message: msg };
       }
       const repo = getFinanceRepository('real');
+      const localData = await repo.loadAll();
+      const { merged } = mergeWorkspaceData({
+        localData,
+        remoteData: pulled.data,
+        userId: authUser.id,
+        remoteTombstones: pulled.tombstones,
+        pendingDeletes: readPendingDeletes(),
+      });
       await repo.importBackup({
         schemaVersion: 1,
         exportedAt: pulled.syncedAt,
         workspaceMode: 'real',
-        data: pulled.data,
+        data: merged,
       });
       await get().refreshData();
       const effectiveSyncTs = computeWorkspaceLatestTimestamp(pulled.data) ?? pulled.syncedAt;
       writeLastSyncedAt(authUser.id, effectiveSyncTs);
       writeLastLocalMutationAt(null);
       set({ syncing: false, lastSyncedAt: effectiveSyncTs, syncError: null });
-      const msg = 'Dados baixados da nuvem e atualizados neste dispositivo!';
+      const msg = 'Dados baixados e mesclados da nuvem neste dispositivo!';
       get().pushToast('success', msg);
       return { ok: true, message: msg };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falha ao baixar dados da nuvem.';
+      set({ syncing: false, syncError: msg });
+      get().pushToast('error', msg);
+      return { ok: false, message: msg };
+    } finally {
+      syncInFlight = false;
+      if (autoPushQueued) {
+        autoPushQueued = false;
+        scheduleAutoPush();
+      }
+    }
+  },
+
+  restoreCloudTrash: async () => {
+    const { workspaceMode, authUser } = get();
+    if (workspaceMode !== 'real') {
+      const msg = 'Troque para Dados Reais para restaurar dados da nuvem.';
+      get().pushToast('error', msg);
+      return { ok: false, message: msg };
+    }
+    if (!authUser) {
+      set({ authModalOpen: true });
+      return { ok: false, message: 'Faça login para restaurar seus dados.' };
+    }
+    if (syncInFlight) {
+      return { ok: false, message: 'Aguarde a sincronização atual terminar.' };
+    }
+    if (autoPushTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(autoPushTimer);
+      autoPushTimer = null;
+    }
+    syncInFlight = true;
+    set({ syncing: true, syncError: null });
+    try {
+      const { restoredTotal } = await restoreSoftDeletedCloudRecords(authUser.id);
+      clearPendingDeletes();
+
+      const repo = getFinanceRepository('real');
+      const localData = await repo.loadAll();
+      const pulled = await pullWorkspaceFromSupabase(authUser.id);
+      const { merged, localHadChangesToPush } = mergeWorkspaceData({
+        localData,
+        remoteData: pulled.data,
+        userId: authUser.id,
+        pendingDeletes: [],
+      });
+
+      await repo.importBackup({
+        schemaVersion: 1,
+        exportedAt: pulled.syncedAt,
+        workspaceMode: 'real',
+        data: merged,
+      });
+      await get().refreshData();
+
+      let finalSyncTs = computeWorkspaceLatestTimestamp(pulled.data) ?? pulled.syncedAt;
+      if (localHadChangesToPush) {
+        const pushRes = await pushWorkspaceToSupabase(merged, authUser.id, []);
+        finalSyncTs = pushRes.syncedAt;
+      }
+
+      writeLastSyncedAt(authUser.id, finalSyncTs);
+      writeLastLocalMutationAt(null);
+      set({
+        syncing: false,
+        lastSyncedAt: finalSyncTs,
+        deletedCloudCount: 0,
+        syncError: null,
+      });
+
+      const msg =
+        restoredTotal > 0
+          ? `${restoredTotal} registro(s) restaurado(s) da nuvem com sucesso!`
+          : 'Nenhum registro excluído encontrado na lixeira da nuvem.';
+      get().pushToast(restoredTotal > 0 ? 'success' : 'info', msg);
+      return { ok: true, message: msg };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao restaurar dados da nuvem.';
       set({ syncing: false, syncError: msg });
       get().pushToast('error', msg);
       return { ok: false, message: msg };
@@ -824,8 +967,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteAccount: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
     await repo.deleteAccount(id);
+    if (mode === 'real') {
+      addPendingDeletes([{ table: SUPABASE_TABLES.accounts, namespace: 'accounts', rawId: id }]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Conta excluída.');
   },
@@ -838,8 +985,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteCreditCard: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
     await repo.deleteCreditCard(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        { table: SUPABASE_TABLES.creditCards, namespace: 'credit_cards', rawId: id },
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Cartão excluído.');
   },
@@ -852,8 +1005,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteCategory: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
     await repo.deleteCategory(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        { table: SUPABASE_TABLES.categories, namespace: 'categories', rawId: id },
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Categoria excluída.');
   },
@@ -878,8 +1037,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteTransaction: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
     await repo.deleteTransaction(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        { table: SUPABASE_TABLES.transactions, namespace: 'transactions', rawId: id },
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Movimentação excluída.');
   },
@@ -903,8 +1068,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteRecurrence: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
     await repo.deleteRecurrence(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        { table: SUPABASE_TABLES.recurrences, namespace: 'recurrences', rawId: id },
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Recorrência removida.');
   },
@@ -931,7 +1102,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   saveDebt: async (debt, regenerateSchedule = true) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
+    const oldInstallments =
+      regenerateSchedule && mode === 'real'
+        ? get().data.debtInstallments.filter((i) => i.debtId === debt.id)
+        : [];
     await repo.upsertDebt(debt);
     if (regenerateSchedule) {
       const remaining = Math.max(0, debt.totalInstallments - debt.paidInstallments);
@@ -954,6 +1130,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         updatedAt: now,
       }));
       await repo.replaceDebtInstallments(debt.id, installments);
+      if (oldInstallments.length > 0) {
+        addPendingDeletes(
+          oldInstallments.map((inst) => ({
+            table: SUPABASE_TABLES.debtInstallments,
+            namespace: 'debt_installments',
+            rawId: inst.id,
+          })),
+        );
+      }
       if (schedule.firstInstallment > 0 && !debt.installmentAmount) {
         await repo.upsertDebt({ ...debt, installmentAmount: schedule.firstInstallment });
       }
@@ -963,8 +1148,21 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteDebt: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const oldInstallments =
+      mode === 'real' ? get().data.debtInstallments.filter((i) => i.debtId === id) : [];
+    const repo = getFinanceRepository(mode);
     await repo.deleteDebt(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        { table: SUPABASE_TABLES.debts, namespace: 'debts', rawId: id },
+        ...oldInstallments.map((inst) => ({
+          table: SUPABASE_TABLES.debtInstallments,
+          namespace: 'debt_installments',
+          rawId: inst.id,
+        })),
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Dívida removida.');
   },
@@ -1027,8 +1225,31 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteInvestment: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const oldMovs =
+      mode === 'real' ? get().data.investmentMovements.filter((m) => m.investmentId === id) : [];
+    const repo = getFinanceRepository(mode);
     await repo.deleteInvestment(id);
+    if (mode === 'real') {
+      const deletes: Array<Omit<PendingCloudDelete, 'deletedAt'>> = [
+        { table: SUPABASE_TABLES.investments, namespace: 'investments', rawId: id },
+        ...oldMovs.map((m) => ({
+          table: SUPABASE_TABLES.investmentMovements,
+          namespace: 'investment_movements',
+          rawId: m.id,
+        })),
+      ];
+      for (const m of oldMovs) {
+        if (m.linkedTransactionId) {
+          deletes.push({
+            table: SUPABASE_TABLES.transactions,
+            namespace: 'transactions',
+            rawId: m.linkedTransactionId,
+          });
+        }
+      }
+      addPendingDeletes(deletes);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Investimento removido.');
   },
@@ -1048,8 +1269,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteInvestmentMovement: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
     await repo.deleteInvestmentMovement(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        {
+          table: SUPABASE_TABLES.investmentMovements,
+          namespace: 'investment_movements',
+          rawId: id,
+        },
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Movimentação removida.');
   },
@@ -1062,8 +1293,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteSimulationScenario: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
     await repo.deleteSimulationScenario(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        {
+          table: SUPABASE_TABLES.simulationScenarios,
+          namespace: 'simulation_scenarios',
+          rawId: id,
+        },
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Cenário removido.');
   },
@@ -1076,8 +1317,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteMilestone: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const repo = getFinanceRepository(mode);
     await repo.deleteMilestone(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        { table: SUPABASE_TABLES.milestones, namespace: 'milestones', rawId: id },
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Marco removido.');
   },
@@ -1251,8 +1498,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   deleteMonthlySnapshot: async (id) => {
-    const repo = getFinanceRepository(get().workspaceMode);
+    const mode = get().workspaceMode;
+    const snap = get().data.monthlySnapshots.find((s) => s.id === id);
+    const repo = getFinanceRepository(mode);
     await repo.deleteMonthlySnapshot(id);
+    if (mode === 'real') {
+      addPendingDeletes([
+        {
+          table: SUPABASE_TABLES.monthlySnapshots,
+          namespace: 'monthly_snapshots',
+          rawId: snap?.month ?? id,
+        },
+      ]);
+    }
     await afterLocalMutation();
     get().pushToast('success', 'Fechamento mensal removido.');
   },

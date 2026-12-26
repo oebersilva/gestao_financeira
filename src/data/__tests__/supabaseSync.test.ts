@@ -15,6 +15,7 @@ import {
   mapSnapshotToRow,
   mapTransactionFromRow,
   mapTransactionToRow,
+  mergeWorkspaceData,
   SUPABASE_TABLES,
   toDeterministicUuid,
 } from '../repositories/supabaseSync';
@@ -465,5 +466,131 @@ describe('auto-sync helpers (decideAutoSyncAction & timestamps)', () => {
     const rowA = mapSnapshotToRow(base, USER_A);
     const rowB = mapSnapshotToRow({ ...base, id: 'snap-local-b' }, USER_A);
     expect(rowA.id).toBe(rowB.id);
+  });
+
+  it('mergeWorkspaceData preserva dados locais quando a nuvem só tem settings (não-destrutivo)', () => {
+    const t1 = '2026-12-20T10:00:00.000Z';
+    const t2 = '2026-12-20T11:00:00.000Z';
+    const local = makeEmptyWorkspace({
+      accounts: [makeAccount(t1)],
+      transactions: [
+        {
+          id: 'tx-local-1',
+          description: 'Salário',
+          type: 'income',
+          status: 'paid',
+          amount: 5000,
+          date: '2026-12-05',
+          accountId: 'acc-1',
+          competenceMonth: '2026-12',
+          createdAt: t1,
+          updatedAt: t1,
+        },
+      ],
+    });
+    const remote = makeEmptyWorkspace({
+      settings: { ...DEFAULT_USER_SETTINGS, updatedAt: t2, displayName: 'Eber' },
+    });
+
+    const { merged, localHadChangesToPush } = mergeWorkspaceData({
+      localData: local,
+      remoteData: remote,
+      userId: USER_A,
+    });
+    expect(merged.accounts).toHaveLength(1);
+    expect(merged.transactions).toHaveLength(1);
+    expect(merged.settings.displayName).toBe('Eber');
+    expect(localHadChangesToPush).toBe(true);
+  });
+
+  it('mergeWorkspaceData mescla lançamentos offline dos dois lados, deduplica contas e respeita tombstones', () => {
+    const t1 = '2026-12-20T10:00:00.000Z';
+    const t2 = '2026-12-20T11:00:00.000Z';
+    const accUuid = toDeterministicUuid('acc-1', 'accounts', USER_A);
+    const local = makeEmptyWorkspace({
+      accounts: [makeAccount(t1)],
+      transactions: [
+        {
+          id: 'tx-local',
+          description: 'Mercado local',
+          type: 'expense',
+          status: 'paid',
+          amount: 200,
+          date: '2026-12-10',
+          accountId: 'acc-1',
+          competenceMonth: '2026-12',
+          createdAt: t1,
+          updatedAt: t1,
+        },
+        {
+          id: 'tx-deleted-remote',
+          description: 'Apagado no celular',
+          type: 'expense',
+          status: 'paid',
+          amount: 50,
+          date: '2026-12-09',
+          accountId: 'acc-1',
+          competenceMonth: '2026-12',
+          createdAt: t1,
+          updatedAt: t1,
+        },
+      ],
+    });
+    const remote = makeEmptyWorkspace({
+      accounts: [{ ...makeAccount(t2), id: accUuid, name: 'Conta Unificada' }],
+      transactions: [
+        {
+          id: 'tx-remote-uuid',
+          description: 'Restaurante celular',
+          type: 'expense',
+          status: 'paid',
+          amount: 120,
+          date: '2026-12-11',
+          accountId: accUuid,
+          competenceMonth: '2026-12',
+          createdAt: t2,
+          updatedAt: t2,
+        },
+      ],
+    });
+
+    const tombTxs = new Map<string, string>([
+      [toDeterministicUuid('tx-deleted-remote', 'transactions', USER_A), t2],
+    ]);
+
+    const { merged, localHadChangesToPush } = mergeWorkspaceData({
+      localData: local,
+      remoteData: remote,
+      userId: USER_A,
+      remoteTombstones: { transactions: tombTxs },
+    });
+
+    expect(merged.accounts).toHaveLength(1);
+    expect(merged.accounts[0].id).toBe(accUuid);
+    expect(merged.accounts[0].name).toBe('Conta Unificada');
+    expect(merged.transactions.map((t) => t.description).sort()).toEqual([
+      'Mercado local',
+      'Restaurante celular',
+    ]);
+    expect(merged.transactions.every((t) => t.accountId === accUuid)).toBe(true);
+    expect(localHadChangesToPush).toBe(true);
+  });
+
+  it('decideAutoSyncAction nunca faz pull de nuvem vazia (só settings) sobre dados financeiros locais', () => {
+    const t1 = '2026-12-20T10:00:00.000Z';
+    const t2 = '2026-12-20T11:00:00.000Z';
+    const localWithAcc = makeEmptyWorkspace({ accounts: [makeAccount(t1)] });
+    const remoteOnlySettings = makeEmptyWorkspace({
+      settings: { ...DEFAULT_USER_SETTINGS, updatedAt: t2 },
+    });
+    expect(
+      decideAutoSyncAction({
+        localData: localWithAcc,
+        remoteData: remoteOnlySettings,
+        hasRemoteData: true,
+        lastLocalMutationAt: null,
+        lastSyncedAt: t1,
+      }),
+    ).toBe('push');
   });
 });

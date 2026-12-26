@@ -4,6 +4,7 @@ import {
   CloudUpload,
   CloudDownload,
   RefreshCw,
+  RotateCcw,
   LogOut,
   Mail,
   Lock,
@@ -39,6 +40,7 @@ export function AuthModal() {
   const syncing = useAppStore((s) => s.syncing);
   const syncError = useAppStore((s) => s.syncError);
   const lastSyncedAt = useAppStore((s) => s.lastSyncedAt);
+  const deletedCloudCount = useAppStore((s) => s.deletedCloudCount);
 
   const signInWithPassword = useAppStore((s) => s.signInWithPassword);
   const signUpWithPassword = useAppStore((s) => s.signUpWithPassword);
@@ -47,6 +49,7 @@ export function AuthModal() {
   const syncWithCloudSmart = useAppStore((s) => s.syncWithCloudSmart);
   const syncPushToCloud = useAppStore((s) => s.syncPushToCloud);
   const syncPullFromCloud = useAppStore((s) => s.syncPullFromCloud);
+  const restoreCloudTrash = useAppStore((s) => s.restoreCloudTrash);
   const setWorkspaceMode = useAppStore((s) => s.setWorkspaceMode);
 
   const [tab, setTab] = useState<AuthTab>('login');
@@ -127,6 +130,14 @@ export function AuthModal() {
     setInlineError(null);
     setInlineInfo(null);
     const res = await syncPullFromCloud();
+    if (!res.ok) setInlineError(res.message);
+    else setInlineInfo(res.message);
+  };
+
+  const handleRestoreTrash = async () => {
+    setInlineError(null);
+    setInlineInfo(null);
+    const res = await restoreCloudTrash();
     if (!res.ok) setInlineError(res.message);
     else setInlineInfo(res.message);
   };
@@ -264,6 +275,23 @@ export function AuthModal() {
                     Baixar Nuvem → Local
                   </button>
                 </div>
+                <button
+                  type="button"
+                  disabled={busy || isDemo}
+                  onClick={() => void handleRestoreTrash()}
+                  className={cn(
+                    'w-full inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-[12px] font-semibold disabled:opacity-50 transition-colors',
+                    deletedCloudCount > 0
+                      ? 'border-sky-500/45 bg-sky-500/15 text-sky-700 dark:text-sky-200 hover:bg-sky-500/25'
+                      : 'border-app-border bg-app-surface text-app-text-muted hover:bg-app-surface-hover',
+                  )}
+                >
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                  <span>Restaurar dados da lixeira da nuvem</span>
+                  {deletedCloudCount > 0 && (
+                    <Badge variant="sky">{deletedCloudCount} encontrado(s)</Badge>
+                  )}
+                </button>
               </div>
 
               <div className="pt-2 border-t border-app-border flex items-center justify-between gap-2">

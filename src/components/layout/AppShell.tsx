@@ -20,6 +20,7 @@ import {
   PanelLeftOpen,
   Cloud,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/useAppStore';
 import { cn } from '@/utils/id';
@@ -89,7 +90,11 @@ export function AppShell({ children }: AppShellProps) {
   const openAuthModal = useAppStore((s) => s.openAuthModal);
   const syncing = useAppStore((s) => s.syncing);
   const syncError = useAppStore((s) => s.syncError);
+  const deletedCloudCount = useAppStore((s) => s.deletedCloudCount);
+  const accountsCount = useAppStore((s) => s.data.accounts.length);
+  const transactionsCount = useAppStore((s) => s.data.transactions.length);
   const syncWithCloudSmart = useAppStore((s) => s.syncWithCloudSmart);
+  const restoreCloudTrash = useAppStore((s) => s.restoreCloudTrash);
 
   const isDemo = workspaceMode === 'demo';
   const currentTitle =
@@ -365,6 +370,27 @@ export function AppShell({ children }: AppShellProps) {
               className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold hover:bg-amber-500/25 transition-colors"
             >
               Ir para Dados Reais
+            </button>
+          </div>
+        )}
+
+        {/* Cloud Trash Recovery Banner */}
+        {authUser && !isDemo && deletedCloudCount > 0 && accountsCount === 0 && transactionsCount === 0 && (
+          <div className="border-b border-sky-500/35 bg-sky-500/12 px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-sky-900 dark:text-sky-100">
+            <div className="flex items-center gap-2 min-w-0">
+              <RotateCcw className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+              <span>
+                Encontramos <strong>{deletedCloudCount} registro(s)</strong> salvos na lixeira da nuvem.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void restoreCloudTrash()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-[11.5px] font-semibold text-white disabled:opacity-50 transition-colors"
+            >
+              <RotateCcw className={cn('h-3.5 w-3.5', syncing && 'animate-spin')} />
+              Restaurar meus dados agora
             </button>
           </div>
         )}

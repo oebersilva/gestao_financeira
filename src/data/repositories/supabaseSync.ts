@@ -864,47 +864,147 @@ async function fetchActiveRows(table: string, userId: string): Promise<Record<st
   return (data as Record<string, unknown>[]) ?? [];
 }
 
-async function softDeleteRemovedRows(
-  table: string,
-  userId: string,
-  activeIds: Set<string>,
-  deletedAt: string,
-): Promise<void> {
+export interface PendingCloudDelete {
+  table: string;
+  namespace: string;
+  rawId: string;
+  deletedAt: string;
+}
+
+export interface RemoteTombstones {
+  accounts: Map<string, string>;
+  creditCards: Map<string, string>;
+  categories: Map<string, string>;
+  recurrences: Map<string, string>;
+  debts: Map<string, string>;
+  transactions: Map<string, string>;
+  debtInstallments: Map<string, string>;
+  investments: Map<string, string>;
+  investmentMovements: Map<string, string>;
+  milestones: Map<string, string>;
+  simulationScenarios: Map<string, string>;
+  monthlySnapshots: Map<string, string>;
+}
+
+async function fetchDeletedTombstones(table: string, userId: string): Promise<Map<string, string>> {
   const client = getSupabaseClient();
   if (!client) throw new Error('Supabase não configurado neste ambiente.');
 
   const { data, error } = await client
     .from(table)
-    .select('id')
+    .select('id, deleted_at')
     .eq('user_id', userId)
-    .is('deleted_at', null);
+    .not('deleted_at', 'is', null);
 
+  const map = new Map<string, string>();
   if (error) {
     if (error.code === '42703' || /deleted_at/i.test(error.message ?? '')) {
-      return;
+      return map;
     }
     throw formatSupabaseError(error, table);
   }
+  for (const row of ((data as Array<{ id: string; deleted_at: string | null }> | null) ?? [])) {
+    if (row.id && row.deleted_at) {
+      map.set(String(row.id), String(row.deleted_at));
+    }
+  }
+  return map;
+}
 
-  const removedIds = ((data as Array<{ id: string }> | null) ?? [])
-    .map((row) => String(row.id))
-    .filter((id) => !activeIds.has(id));
+async function applyExplicitSoftDeletes(
+  table: string,
+  userId: string,
+  idsToDelete: string[],
+  deletedAt: string,
+): Promise<void> {
+  if (idsToDelete.length === 0) return;
+  const client = getSupabaseClient();
+  if (!client) throw new Error('Supabase não configurado neste ambiente.');
 
-  for (let i = 0; i < removedIds.length; i += UPSERT_BATCH_SIZE) {
-    const chunk = removedIds.slice(i, i + UPSERT_BATCH_SIZE);
-    const { error: delError } = await client
+  const uniqueIds = Array.from(new Set(idsToDelete));
+  for (let i = 0; i < uniqueIds.length; i += UPSERT_BATCH_SIZE) {
+    const chunk = uniqueIds.slice(i, i + UPSERT_BATCH_SIZE);
+    const { error } = await client
       .from(table)
       .update({ deleted_at: deletedAt, updated_at: deletedAt })
       .eq('user_id', userId)
       .in('id', chunk);
 
-    if (delError) {
-      if (delError.code === '42703' || /deleted_at/i.test(delError.message ?? '')) {
+    if (error) {
+      if (error.code === '42703' || /deleted_at/i.test(error.message ?? '')) {
         return;
       }
-      throw formatSupabaseError(delError, table);
+      throw formatSupabaseError(error, table);
     }
   }
+}
+
+export async function countSoftDeletedCloudRecords(userId: string): Promise<number> {
+  const client = getSupabaseClient();
+  if (!client) return 0;
+
+  const coreTables = [
+    SUPABASE_TABLES.accounts,
+    SUPABASE_TABLES.creditCards,
+    SUPABASE_TABLES.recurrences,
+    SUPABASE_TABLES.debts,
+    SUPABASE_TABLES.transactions,
+    SUPABASE_TABLES.investments,
+  ];
+
+  const maps = await Promise.all(coreTables.map((t) => fetchDeletedTombstones(t, userId)));
+  return maps.reduce((acc, m) => acc + m.size, 0);
+}
+
+export async function restoreSoftDeletedCloudRecords(
+  userId: string,
+): Promise<{ restoredTotal: number }> {
+  if (!isSupabaseConfigured() || !getSupabaseClient()) {
+    throw new Error('Supabase não configurado neste ambiente.');
+  }
+  const client = getSupabaseClient()!;
+
+  // Ordem estrita pai -> filho para manter integridade referencial
+  const tablesInOrder = [
+    SUPABASE_TABLES.accounts,
+    SUPABASE_TABLES.categories,
+    SUPABASE_TABLES.creditCards,
+    SUPABASE_TABLES.recurrences,
+    SUPABASE_TABLES.debts,
+    SUPABASE_TABLES.transactions,
+    SUPABASE_TABLES.debtInstallments,
+    SUPABASE_TABLES.investments,
+    SUPABASE_TABLES.investmentMovements,
+    SUPABASE_TABLES.milestones,
+    SUPABASE_TABLES.simulationScenarios,
+    SUPABASE_TABLES.monthlySnapshots,
+  ];
+
+  let restoredTotal = 0;
+  for (const table of tablesInOrder) {
+    const { data: rows, error } = await client
+      .from(table)
+      .update({ deleted_at: null })
+      .eq('user_id', userId)
+      .not('deleted_at', 'is', null)
+      .select('id');
+
+    if (error) {
+      if (error.code === '42703' || /deleted_at/i.test(error.message ?? '')) {
+        continue;
+      }
+      throw formatSupabaseError(error, table);
+    }
+    restoredTotal += Array.isArray(rows) ? rows.length : 0;
+  }
+
+  // Também garante que user_settings esteja ativo e avança revisão do servidor
+  await client
+    .from(SUPABASE_TABLES.userSettings)
+    .update({ deleted_at: null, updated_at: new Date().toISOString() })
+    .eq('user_id', userId);
+
+  return { restoredTotal };
 }
 
 // =============================================================================
@@ -971,6 +1071,290 @@ export function computeWorkspaceLatestTimestamp(data: WorkspaceData): string | n
   return latestIso;
 }
 
+function hasFinancialRecords(data: WorkspaceData): boolean {
+  return (
+    data.accounts.length > 0 ||
+    data.transactions.length > 0 ||
+    data.debts.length > 0 ||
+    data.investments.length > 0 ||
+    data.recurrences.length > 0 ||
+    data.creditCards.length > 0
+  );
+}
+
+function pickNewerItem<T extends { updatedAt: string }>(local: T, remote: T): { item: T; winner: 'local' | 'remote' } {
+  const localDefault = !local.updatedAt || local.updatedAt === DEFAULT_TIMESTAMP;
+  const remoteDefault = !remote.updatedAt || remote.updatedAt === DEFAULT_TIMESTAMP;
+  if (localDefault && !remoteDefault) return { item: remote, winner: 'remote' };
+  if (!localDefault && remoteDefault) return { item: local, winner: 'local' };
+  const localMs = parseIsoMs(local.updatedAt);
+  const remoteMs = parseIsoMs(remote.updatedAt);
+  if (localMs > remoteMs) return { item: local, winner: 'local' };
+  return { item: remote, winner: 'remote' };
+}
+
+/**
+ * Mesclagem NÃO-DESTRUTIVA entre dados locais e remotos.
+ * - NUNCA descarta registros locais a menos que exista um tombstone explícito no remoto
+ *   com `deleted_at` mais recente que o `updatedAt` local.
+ * - NUNCA descarta registros remotos a menos que estejam na fila explícita `pendingDeletes`.
+ * - Unifica IDs locais/UUID preservando integridade referencial de todas as FKs.
+ */
+export function mergeWorkspaceData(params: {
+  localData: WorkspaceData;
+  remoteData: WorkspaceData;
+  userId: string;
+  remoteTombstones?: Partial<RemoteTombstones>;
+  pendingDeletes?: PendingCloudDelete[];
+}): { merged: WorkspaceData; localHadChangesToPush: boolean } {
+  const { localData, remoteData, userId } = params;
+  const tombstones = params.remoteTombstones ?? {};
+  const pendingDeletes = params.pendingDeletes ?? [];
+  let localHadChangesToPush = pendingDeletes.length > 0;
+
+  const pendingDeleteKeys = new Set<string>();
+  for (const pd of pendingDeletes) {
+    const syncKey =
+      pd.namespace === 'monthly_snapshots'
+        ? pd.rawId
+        : toDeterministicUuid(pd.rawId, pd.namespace, userId);
+    pendingDeleteKeys.add(`${pd.namespace}:${syncKey}`);
+  }
+
+  const isPendingDeleted = (namespace: string, syncKey: string) =>
+    pendingDeleteKeys.has(`${namespace}:${syncKey}`);
+
+  const isTombstoned = (col: keyof RemoteTombstones, syncKey: string, localUpdatedAt: string) => {
+    const map = tombstones[col];
+    if (!map) return false;
+    const deletedAt = map.get(syncKey);
+    if (!deletedAt) return false;
+    return parseIsoMs(deletedAt) > parseIsoMs(localUpdatedAt);
+  };
+
+  function mergeCollection<T extends { id: string; updatedAt: string }>(opts: {
+    col: keyof RemoteTombstones;
+    namespace: string;
+    localItems: T[];
+    remoteItems: T[];
+    keyOf?: (item: T) => string;
+    preferCanonicalId?: (item: T) => string | null;
+  }): { items: T[]; idMap: Map<string, string> } {
+    const keyOf = opts.keyOf ?? ((item: T) => toDeterministicUuid(item.id, opts.namespace, userId));
+    const localByKey = new Map<string, T>();
+    const remoteByKey = new Map<string, T>();
+    for (const item of opts.localItems) localByKey.set(keyOf(item), item);
+    for (const item of opts.remoteItems) remoteByKey.set(keyOf(item), item);
+
+    const allKeys = new Set<string>([...localByKey.keys(), ...remoteByKey.keys()]);
+    const items: T[] = [];
+    const idMap = new Map<string, string>();
+
+    for (const syncKey of allKeys) {
+      const localItem = localByKey.get(syncKey);
+      const remoteItem = remoteByKey.get(syncKey);
+
+      if (localItem && remoteItem) {
+        if (isPendingDeleted(opts.namespace, syncKey)) continue;
+        const { item, winner } = pickNewerItem(localItem, remoteItem);
+        const canonical = opts.preferCanonicalId?.(item);
+        const chosenId = canonical ?? remoteItem.id;
+        idMap.set(localItem.id, chosenId);
+        idMap.set(remoteItem.id, chosenId);
+        items.push({ ...item, id: chosenId });
+        if (winner === 'local') localHadChangesToPush = true;
+      } else if (localItem) {
+        if (isTombstoned(opts.col, syncKey, localItem.updatedAt)) continue;
+        if (isPendingDeleted(opts.namespace, syncKey)) continue;
+        const chosenId = opts.preferCanonicalId?.(localItem) ?? localItem.id;
+        idMap.set(localItem.id, chosenId);
+        items.push({ ...localItem, id: chosenId });
+        localHadChangesToPush = true;
+      } else if (remoteItem) {
+        if (isPendingDeleted(opts.namespace, syncKey)) continue;
+        const chosenId = opts.preferCanonicalId?.(remoteItem) ?? remoteItem.id;
+        idMap.set(remoteItem.id, chosenId);
+        items.push({ ...remoteItem, id: chosenId });
+      }
+    }
+
+    return { items, idMap };
+  }
+
+  const systemCategoryCanonicalByUuid = new Map<string, string>();
+  for (const c of DEFAULT_CATEGORIES) {
+    systemCategoryCanonicalByUuid.set(toDeterministicUuid(c.id, 'categories', userId), c.id);
+  }
+  const systemMilestoneCanonicalByUuid = new Map<string, string>();
+  for (const m of DEFAULT_MILESTONES) {
+    systemMilestoneCanonicalByUuid.set(toDeterministicUuid(m.id, 'milestones', userId), m.id);
+  }
+
+  const accountsRes = mergeCollection({
+    col: 'accounts',
+    namespace: 'accounts',
+    localItems: localData.accounts,
+    remoteItems: remoteData.accounts,
+  });
+
+  const categoriesRes = mergeCollection({
+    col: 'categories',
+    namespace: 'categories',
+    localItems: localData.categories,
+    remoteItems: remoteData.categories,
+    preferCanonicalId: (c) =>
+      systemCategoryCanonicalByUuid.get(toDeterministicUuid(c.id, 'categories', userId)) ?? null,
+  });
+
+  const cardsRes = mergeCollection({
+    col: 'creditCards',
+    namespace: 'credit_cards',
+    localItems: localData.creditCards,
+    remoteItems: remoteData.creditCards,
+  });
+
+  const recurrencesRes = mergeCollection({
+    col: 'recurrences',
+    namespace: 'recurrences',
+    localItems: localData.recurrences,
+    remoteItems: remoteData.recurrences,
+  });
+
+  const debtsRes = mergeCollection({
+    col: 'debts',
+    namespace: 'debts',
+    localItems: localData.debts,
+    remoteItems: remoteData.debts,
+  });
+
+  const transactionsRes = mergeCollection({
+    col: 'transactions',
+    namespace: 'transactions',
+    localItems: localData.transactions,
+    remoteItems: remoteData.transactions,
+  });
+
+  const installmentsRes = mergeCollection({
+    col: 'debtInstallments',
+    namespace: 'debt_installments',
+    localItems: localData.debtInstallments,
+    remoteItems: remoteData.debtInstallments,
+  });
+
+  const investmentsRes = mergeCollection({
+    col: 'investments',
+    namespace: 'investments',
+    localItems: localData.investments,
+    remoteItems: remoteData.investments,
+  });
+
+  const invMovementsRes = mergeCollection({
+    col: 'investmentMovements',
+    namespace: 'investment_movements',
+    localItems: localData.investmentMovements,
+    remoteItems: remoteData.investmentMovements,
+  });
+
+  const milestonesRes = mergeCollection({
+    col: 'milestones',
+    namespace: 'milestones',
+    localItems: localData.milestones,
+    remoteItems: remoteData.milestones,
+    preferCanonicalId: (m) =>
+      systemMilestoneCanonicalByUuid.get(toDeterministicUuid(m.id, 'milestones', userId)) ?? null,
+  });
+
+  const scenariosRes = mergeCollection({
+    col: 'simulationScenarios',
+    namespace: 'simulation_scenarios',
+    localItems: localData.simulationScenarios,
+    remoteItems: remoteData.simulationScenarios,
+  });
+
+  const snapshotsRes = mergeCollection({
+    col: 'monthlySnapshots',
+    namespace: 'monthly_snapshots',
+    localItems: localData.monthlySnapshots,
+    remoteItems: remoteData.monthlySnapshots,
+    keyOf: (ms) => ms.month,
+  });
+
+  const mapRef = (id: string | undefined, map: Map<string, string>) =>
+    id ? (map.get(id) ?? id) : id;
+
+  // Settings
+  const localSettingsDefault =
+    !localData.settings.updatedAt || localData.settings.updatedAt === DEFAULT_TIMESTAMP;
+  const remoteSettingsDefault =
+    !remoteData.settings.updatedAt || remoteData.settings.updatedAt === DEFAULT_TIMESTAMP;
+  let mergedSettings: UserSettings;
+  if (localSettingsDefault && !remoteSettingsDefault) {
+    mergedSettings = { ...remoteData.settings, id: DEFAULT_USER_SETTINGS.id };
+  } else if (!localSettingsDefault && remoteSettingsDefault) {
+    mergedSettings = { ...localData.settings, id: DEFAULT_USER_SETTINGS.id };
+    localHadChangesToPush = true;
+  } else {
+    const picked = pickNewerItem(localData.settings, remoteData.settings);
+    mergedSettings = { ...picked.item, id: DEFAULT_USER_SETTINGS.id };
+    if (picked.winner === 'local' && localData.settings.updatedAt !== remoteData.settings.updatedAt) {
+      localHadChangesToPush = true;
+    }
+  }
+
+  return {
+    merged: {
+      settings: mergedSettings,
+      accounts: accountsRes.items,
+      categories: categoriesRes.items,
+      creditCards: cardsRes.items.map((c) => ({
+        ...c,
+        paymentAccountId: cardsRes.idMap.has(c.id)
+          ? (accountsRes.idMap.get(c.paymentAccountId) ?? c.paymentAccountId)
+          : c.paymentAccountId,
+      })),
+      recurrences: recurrencesRes.items.map((r) => ({
+        ...r,
+        accountId: accountsRes.idMap.get(r.accountId) ?? r.accountId,
+        categoryId: categoriesRes.idMap.get(r.categoryId) ?? r.categoryId,
+      })),
+      debts: debtsRes.items.map((d) => ({
+        ...d,
+        linkedAccountId: mapRef(d.linkedAccountId, accountsRes.idMap),
+      })),
+      transactions: transactionsRes.items
+        .map((t) => ({
+          ...t,
+          accountId: accountsRes.idMap.get(t.accountId) ?? t.accountId,
+          destinationAccountId: mapRef(t.destinationAccountId, accountsRes.idMap),
+          creditCardId: mapRef(t.creditCardId, cardsRes.idMap),
+          categoryId: mapRef(t.categoryId, categoriesRes.idMap),
+          recurrenceId: mapRef(t.recurrenceId, recurrencesRes.idMap),
+          debtInstallmentId: mapRef(t.debtInstallmentId, installmentsRes.idMap),
+        }))
+        .sort((a, b) => b.date.localeCompare(a.date)),
+      debtInstallments: installmentsRes.items.map((i) => ({
+        ...i,
+        debtId: debtsRes.idMap.get(i.debtId) ?? i.debtId,
+        transactionId: mapRef(i.transactionId, transactionsRes.idMap),
+      })),
+      investments: investmentsRes.items.map((inv) => ({
+        ...inv,
+        accountId: mapRef(inv.accountId, accountsRes.idMap),
+      })),
+      investmentMovements: invMovementsRes.items.map((m) => ({
+        ...m,
+        investmentId: investmentsRes.idMap.get(m.investmentId) ?? m.investmentId,
+        linkedAccountId: mapRef(m.linkedAccountId, accountsRes.idMap),
+        linkedTransactionId: mapRef(m.linkedTransactionId, transactionsRes.idMap),
+      })),
+      milestones: milestonesRes.items,
+      simulationScenarios: scenariosRes.items,
+      monthlySnapshots: snapshotsRes.items.sort((a, b) => a.month.localeCompare(b.month)),
+    },
+    localHadChangesToPush,
+  };
+}
+
 export function decideAutoSyncAction(params: {
   localData: WorkspaceData;
   remoteData: WorkspaceData | null;
@@ -979,6 +1363,14 @@ export function decideAutoSyncAction(params: {
   lastSyncedAt: string | null;
 }): AutoSyncDecision {
   const localMeaningful = hasMeaningfulWorkspaceData(params.localData);
+  const localHasFinancial = hasFinancialRecords(params.localData);
+  const remoteHasFinancial = params.remoteData ? hasFinancialRecords(params.remoteData) : false;
+
+  // Trava de segurança: nunca sobrescrever dados financeiros locais com uma nuvem vazia (ex.: só user_settings)
+  if (localHasFinancial && !remoteHasFinancial) {
+    return 'push';
+  }
+
   const remoteMs =
     params.hasRemoteData && params.remoteData
       ? parseIsoMs(computeWorkspaceLatestTimestamp(params.remoteData))
@@ -1047,6 +1439,7 @@ export async function checkSupabaseSchemaReady(): Promise<SchemaReadinessResult>
 export async function pushWorkspaceToSupabase(
   data: WorkspaceData,
   userId: string,
+  pendingDeletes: PendingCloudDelete[] = [],
 ): Promise<{ syncedAt: string; counts: Record<string, number> }> {
   if (!isSupabaseConfigured() || !getSupabaseClient()) {
     throw new Error('Supabase não configurado neste ambiente.');
@@ -1179,24 +1572,55 @@ export async function pushWorkspaceToSupabase(
     'user_id,month',
   );
 
-  // Propaga exclusões locais via soft-delete em ordem reversa de FKs
-  await softDeleteRemovedRows(SUPABASE_TABLES.monthlySnapshots, userId, snapshotIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.simulationScenarios, userId, scenarioIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.milestones, userId, milestoneIds, syncedAt);
-  await softDeleteRemovedRows(
-    SUPABASE_TABLES.investmentMovements,
-    userId,
-    invMovementIds,
-    syncedAt,
-  );
-  await softDeleteRemovedRows(SUPABASE_TABLES.investments, userId, invIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.debtInstallments, userId, installmentIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.transactions, userId, txIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.debts, userId, debtIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.recurrences, userId, validRecurrenceIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.creditCards, userId, validCardIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.categories, userId, categoryIds, syncedAt);
-  await softDeleteRemovedRows(SUPABASE_TABLES.accounts, userId, accountIds, syncedAt);
+  // Soft-delete EXCLUSIVAMENTE de exclusões explícitas feitas pelo usuário neste dispositivo.
+  // NUNCA apaga registros da nuvem que simplesmente não existem localmente (protege contra perda de dados!).
+  if (pendingDeletes.length > 0) {
+    const activeByTable: Record<string, Set<string>> = {
+      [SUPABASE_TABLES.monthlySnapshots]: snapshotIds,
+      [SUPABASE_TABLES.simulationScenarios]: scenarioIds,
+      [SUPABASE_TABLES.milestones]: milestoneIds,
+      [SUPABASE_TABLES.investmentMovements]: invMovementIds,
+      [SUPABASE_TABLES.investments]: invIds,
+      [SUPABASE_TABLES.debtInstallments]: installmentIds,
+      [SUPABASE_TABLES.transactions]: txIds,
+      [SUPABASE_TABLES.debts]: debtIds,
+      [SUPABASE_TABLES.recurrences]: validRecurrenceIds,
+      [SUPABASE_TABLES.creditCards]: validCardIds,
+      [SUPABASE_TABLES.categories]: categoryIds,
+      [SUPABASE_TABLES.accounts]: accountIds,
+    };
+
+    const groupedDeletes = new Map<string, string[]>();
+    for (const pd of pendingDeletes) {
+      const targetId = toDeterministicUuid(pd.rawId, pd.namespace, userId);
+      // Não exclui se o item foi recriado/ativo localmente
+      if (activeByTable[pd.table]?.has(targetId)) continue;
+      const list = groupedDeletes.get(pd.table) ?? [];
+      list.push(targetId);
+      groupedDeletes.set(pd.table, list);
+    }
+
+    const deleteOrder = [
+      SUPABASE_TABLES.monthlySnapshots,
+      SUPABASE_TABLES.simulationScenarios,
+      SUPABASE_TABLES.milestones,
+      SUPABASE_TABLES.investmentMovements,
+      SUPABASE_TABLES.investments,
+      SUPABASE_TABLES.debtInstallments,
+      SUPABASE_TABLES.transactions,
+      SUPABASE_TABLES.debts,
+      SUPABASE_TABLES.recurrences,
+      SUPABASE_TABLES.creditCards,
+      SUPABASE_TABLES.categories,
+      SUPABASE_TABLES.accounts,
+    ];
+    for (const table of deleteOrder) {
+      const ids = groupedDeletes.get(table);
+      if (ids && ids.length > 0) {
+        await applyExplicitSoftDeletes(table, userId, ids, syncedAt);
+      }
+    }
+  }
 
   // Grava o carimbo final usando o relógio do servidor (Postgres trigger NOW()),
   // evitando divergência de fuso/relógio entre celular e computador.
@@ -1238,6 +1662,8 @@ export async function pullWorkspaceFromSupabase(userId: string): Promise<{
   data: WorkspaceData;
   syncedAt: string;
   hasRemoteData: boolean;
+  tombstones: RemoteTombstones;
+  deletedCount: number;
 }> {
   if (!isSupabaseConfigured() || !getSupabaseClient()) {
     throw new Error('Supabase não configurado neste ambiente.');
@@ -1257,6 +1683,18 @@ export async function pullWorkspaceFromSupabase(userId: string): Promise<{
     milestoneRows,
     scenarioRows,
     snapshotRows,
+    tombAccounts,
+    tombCategories,
+    tombCards,
+    tombRecurrences,
+    tombDebts,
+    tombTxs,
+    tombInstallments,
+    tombInvestments,
+    tombMovements,
+    tombMilestones,
+    tombScenarios,
+    tombSnapshots,
   ] = await Promise.all([
     fetchActiveRows(SUPABASE_TABLES.userSettings, userId),
     fetchActiveRows(SUPABASE_TABLES.accounts, userId),
@@ -1271,6 +1709,18 @@ export async function pullWorkspaceFromSupabase(userId: string): Promise<{
     fetchActiveRows(SUPABASE_TABLES.milestones, userId),
     fetchActiveRows(SUPABASE_TABLES.simulationScenarios, userId),
     fetchActiveRows(SUPABASE_TABLES.monthlySnapshots, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.accounts, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.categories, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.creditCards, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.recurrences, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.debts, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.transactions, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.debtInstallments, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.investments, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.investmentMovements, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.milestones, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.simulationScenarios, userId),
+    fetchDeletedTombstones(SUPABASE_TABLES.monthlySnapshots, userId),
   ]);
 
   const settings = settingsRows[0]
@@ -1281,9 +1731,34 @@ export async function pullWorkspaceFromSupabase(userId: string): Promise<{
     settingsRows.length > 0 ||
     accountRows.length > 0 ||
     categoryRows.length > 0 ||
+    cardRows.length > 0 ||
+    recurrenceRows.length > 0 ||
     txRows.length > 0 ||
     investmentRows.length > 0 ||
     debtRows.length > 0;
+
+  const tombstones: RemoteTombstones = {
+    accounts: tombAccounts,
+    categories: tombCategories,
+    creditCards: tombCards,
+    recurrences: tombRecurrences,
+    debts: tombDebts,
+    transactions: tombTxs,
+    debtInstallments: tombInstallments,
+    investments: tombInvestments,
+    investmentMovements: tombMovements,
+    milestones: tombMilestones,
+    simulationScenarios: tombScenarios,
+    monthlySnapshots: tombSnapshots,
+  };
+
+  const deletedCount =
+    tombAccounts.size +
+    tombCards.size +
+    tombRecurrences.size +
+    tombDebts.size +
+    tombTxs.size +
+    tombInvestments.size;
 
   const canonicalCategoryIdByUuid = new Map<string, string>();
   for (const c of DEFAULT_CATEGORIES) {
@@ -1338,5 +1813,7 @@ export async function pullWorkspaceFromSupabase(userId: string): Promise<{
     },
     syncedAt: new Date().toISOString(),
     hasRemoteData,
+    tombstones,
+    deletedCount,
   };
 }
