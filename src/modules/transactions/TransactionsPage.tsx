@@ -866,24 +866,37 @@ export function TransactionsPage() {
                               </button>
                             </div>
                           </div>
-                          <div className="border-t border-app-border pt-2.5 flex items-end justify-between">
-                            <div>
-                              <div className="text-[10.5px] text-app-text-subtle">Saldo realizado</div>
-                              <div
-                                className={cn(
-                                  'text-[18px] font-bold tabular-nums',
-                                  balance >= 0 ? 'text-app-text' : 'text-rose-500',
-                                )}
-                              >
-                                {formatBRL(balance)}
+                          <div className="border-t border-app-border pt-2.5 space-y-2.5">
+                            <div className="flex items-end justify-between">
+                              <div>
+                                <div className="text-[10.5px] text-app-text-subtle">Saldo realizado</div>
+                                <div
+                                  className={cn(
+                                    'text-[18px] font-bold tabular-nums',
+                                    balance >= 0 ? 'text-app-text' : 'text-rose-500',
+                                  )}
+                                >
+                                  {formatBRL(balance)}
+                                </div>
+                              </div>
+                              <div className="text-right">
+                                <div className="text-[10.5px] text-app-text-subtle">Projetado</div>
+                                <div className="text-[12.5px] font-medium tabular-nums text-app-text-muted">
+                                  {formatBRL(projected)}
+                                </div>
                               </div>
                             </div>
-                            <div className="text-right">
-                              <div className="text-[10.5px] text-app-text-subtle">Projetado</div>
-                              <div className="text-[12.5px] font-medium tabular-nums text-app-text-muted">
-                                {formatBRL(projected)}
-                              </div>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAccount(account);
+                                setAccountModalOpen(true);
+                              }}
+                              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-app-border bg-app-surface-2 hover:bg-app-surface-hover py-1.5 text-[11.5px] font-semibold text-app-text transition-colors"
+                            >
+                              <PencilLine className="h-3.5 w-3.5 text-emerald-500" />
+                              Ajustar saldo atual
+                            </button>
                           </div>
                         </Card>
                       ))}

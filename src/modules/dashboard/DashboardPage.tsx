@@ -434,7 +434,13 @@ export function DashboardPage() {
         <KpiCard
           label="Despesas"
           value={formatBRL(metrics.monthlyExpenses)}
-          subtitle={`Essenciais ${formatBRL(metrics.monthlyEssentialExpenses, false)} · Outras ${formatBRL(metrics.monthlyNonEssentialExpenses, false)}`}
+          subtitle={
+            metrics.monthlyCardExpenses > 0
+              ? `Essenciais ${formatBRL(metrics.monthlyEssentialExpenses, false)} · Cartões ${formatBRL(metrics.monthlyCardExpenses, false)}`
+              : metrics.openCreditCardInvoices > 0
+                ? `Essenciais ${formatBRL(metrics.monthlyEssentialExpenses, false)} · +${formatBRL(metrics.openCreditCardInvoices, false)} em faturas abertas`
+                : `Essenciais ${formatBRL(metrics.monthlyEssentialExpenses, false)} · Outras ${formatBRL(metrics.monthlyNonEssentialExpenses, false)}`
+          }
           icon={ArrowUpRight}
           tone="negative"
         />

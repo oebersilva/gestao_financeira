@@ -77,6 +77,25 @@ function isInRange(date: string, range: DateRange): boolean {
   return date >= range.startDate && date <= range.endDate;
 }
 
+function isCardExpenseInRange(tx: Transaction, range: DateRange): boolean {
+  if (isInRange(tx.date, range)) return true;
+  const startMonth = monthOfDate(range.startDate);
+  const endMonth = monthOfDate(range.endDate);
+  if (tx.invoiceMonth && tx.invoiceMonth >= startMonth && tx.invoiceMonth <= endMonth) {
+    return true;
+  }
+  // Fatura resumida do mês seguinte já lançada no mês atual entra na visão do mês atual
+  if (
+    tx.tags?.includes('fatura_resumida') &&
+    endMonth === getCurrentMonth() &&
+    tx.invoiceMonth === shiftMonth(endMonth, 1) &&
+    tx.createdAt?.slice(0, 7) === endMonth
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Calcula o saldo efetivamente realizado (pago) de uma conta até uma data opcional.
  * - Transferências debitam conta de origem e creditam conta de destino (sem entrar em receita/despesa).
@@ -186,6 +205,7 @@ export interface PeriodIncomeExpenseSummary {
   netIncome: number;
   essentialExpenses: number;
   nonEssentialExpenses: number;
+  cardExpenses: number;
   totalExpenses: number;
   passiveIncome: number;
   investmentCapacity: number;
@@ -221,6 +241,7 @@ export function computePeriodIncomeExpense(
   let netIncome = new Decimal(0);
   let essentialExpenses = new Decimal(0);
   let nonEssentialExpenses = new Decimal(0);
+  let cardExpenses = new Decimal(0);
   let passiveIncome = new Decimal(0);
   let pendingPayables = new Decimal(0);
   let pendingReceivables = new Decimal(0);
@@ -229,18 +250,24 @@ export function computePeriodIncomeExpense(
 
   for (const tx of transactions) {
     if (tx.status === 'cancelled') continue;
-    if (!isInRange(tx.date, range)) continue;
 
     if (tx.type === 'transfer') {
-      excludedTransfersCount += 1;
+      if (isInRange(tx.date, range)) excludedTransfersCount += 1;
       continue;
     }
     if (tx.type === 'card_payment') {
-      excludedCardPaymentsCount += 1;
+      if (isInRange(tx.date, range)) excludedCardPaymentsCount += 1;
       continue;
     }
 
-    if (tx.status === 'pending' || tx.status === 'scheduled') {
+    const isCardExpense = tx.type === 'expense' && Boolean(tx.creditCardId);
+    if (isCardExpense) {
+      if (!isCardExpenseInRange(tx, range)) continue;
+    } else {
+      if (!isInRange(tx.date, range)) continue;
+    }
+
+    if (!isCardExpense && (tx.status === 'pending' || tx.status === 'scheduled')) {
       if (tx.type === 'expense') pendingPayables = addMoney(pendingPayables, tx.amount);
       if (tx.type === 'income') pendingReceivables = addMoney(pendingReceivables, tx.amount);
       if (!includePending) continue;
@@ -267,6 +294,9 @@ export function computePeriodIncomeExpense(
       }
     } else if (tx.type === 'expense') {
       const amount = toDecimal(tx.amount);
+      if (isCardExpense) {
+        cardExpenses = addMoney(cardExpenses, amount);
+      }
       if (category?.isEssential) {
         essentialExpenses = addMoney(essentialExpenses, amount);
       } else {
@@ -303,6 +333,7 @@ export function computePeriodIncomeExpense(
     netIncome: roundMoney(netIncome),
     essentialExpenses: roundMoney(essentialExpenses),
     nonEssentialExpenses: roundMoney(nonEssentialExpenses),
+    cardExpenses: roundMoney(cardExpenses),
     totalExpenses: roundMoney(totalExpenses),
     passiveIncome: roundMoney(passiveIncome),
     investmentCapacity: roundMoney(investmentCapacity),
@@ -480,6 +511,7 @@ export interface DashboardMetrics {
   monthlyExpenses: number;
   monthlyEssentialExpenses: number;
   monthlyNonEssentialExpenses: number;
+  monthlyCardExpenses: number;
   totalDebts: number;
   openCreditCardInvoices: number;
   futureCommitments: number;
@@ -542,11 +574,22 @@ export function computeDashboardMetrics(
   );
 
   const monthsCount = Math.max(1, listMonthsInRange(range).length);
-  // Conta apenas os meses com despesas pagas dentro do período para não diluir 1 mês de uso em 12 meses
+  // Conta apenas os meses com despesas pagas (ou cartão) dentro do período para não diluir 1 mês de uso em 12 meses
   const activeExpenseMonths = new Set<string>();
+  const rangeStartMonth = monthOfDate(range.startDate);
+  const rangeEndMonth = monthOfDate(range.endDate);
   for (const tx of data.transactions) {
-    if (tx.status !== 'paid' || tx.type !== 'expense') continue;
-    if (!isInRange(tx.date, range)) continue;
+    if (tx.status === 'cancelled' || tx.type !== 'expense') continue;
+    if (tx.creditCardId) {
+      if (!isCardExpenseInRange(tx, range)) continue;
+      const cardMonth =
+        tx.invoiceMonth && tx.invoiceMonth >= rangeStartMonth && tx.invoiceMonth <= rangeEndMonth
+          ? tx.invoiceMonth
+          : rangeEndMonth;
+      activeExpenseMonths.add(cardMonth);
+      continue;
+    }
+    if (tx.status !== 'paid' || !isInRange(tx.date, range)) continue;
     activeExpenseMonths.add(monthOfDate(tx.date));
   }
   const expenseDivisor = Math.max(1, activeExpenseMonths.size);
@@ -588,6 +631,7 @@ export function computeDashboardMetrics(
     monthlyExpenses: summary.totalExpenses,
     monthlyEssentialExpenses: summary.essentialExpenses,
     monthlyNonEssentialExpenses: summary.nonEssentialExpenses,
+    monthlyCardExpenses: summary.cardExpenses,
     totalDebts,
     openCreditCardInvoices,
     futureCommitments: roundMoney(futureCommitments),
@@ -765,8 +809,13 @@ export function buildExpenseDistribution(
   let grandTotal = new Decimal(0);
 
   for (const tx of transactions) {
-    if (tx.status !== 'paid' || tx.type !== 'expense') continue;
-    if (!isInRange(tx.date, range)) continue;
+    if (tx.status === 'cancelled' || tx.type !== 'expense') continue;
+    const isCardExpense = Boolean(tx.creditCardId);
+    if (isCardExpense) {
+      if (!isCardExpenseInRange(tx, range)) continue;
+    } else {
+      if (tx.status !== 'paid' || !isInRange(tx.date, range)) continue;
+    }
     const catId = tx.categoryId ?? 'uncategorized';
     totals.set(catId, addMoney(totals.get(catId) ?? 0, tx.amount));
     grandTotal = addMoney(grandTotal, tx.amount);

@@ -272,17 +272,19 @@ export function TransactionFormModal({
           ? invoiceMonth
           : undefined;
 
+    const resolvedStatus = type === 'expense' && selectedCard ? 'paid' : status;
+
     const payload = {
       description,
       type,
-      status,
+      status: resolvedStatus,
       amount: effectiveAmount,
       grossAmount: type === 'income' && useGrossBreakdown ? grossAmount : undefined,
       taxAmount: type === 'income' && useGrossBreakdown ? taxAmount : undefined,
       provisionAmount: type === 'income' && useGrossBreakdown ? provisionAmount : undefined,
       date,
       dueDate: dueDate || undefined,
-      paidAt: status === 'paid' ? editingTx?.paidAt ?? date : undefined,
+      paidAt: resolvedStatus === 'paid' ? editingTx?.paidAt ?? date : undefined,
       accountId:
         type === 'expense' && selectedCard ? selectedCard.paymentAccountId : accountId,
       destinationAccountId: type === 'transfer' ? destinationAccountId : undefined,

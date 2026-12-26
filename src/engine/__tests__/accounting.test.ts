@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_CATEGORIES, DEFAULT_USER_SETTINGS } from '@/domain/defaults';
 import type { Account, Recurrence, Transaction, WorkspaceData } from '@/domain/types';
 import {
+  buildExpenseDistribution,
   buildHistoricalSeries,
   computeAccountBalance,
   computeDashboardMetrics,
@@ -406,5 +407,92 @@ describe('engine/accounting', () => {
     expect(series).toHaveLength(1);
     expect(series[0].emergencyReserveTotal).toBe(1000);
     expect(series[0].netWorth).toBe(580);
+  });
+
+  it('considera despesas de cartão (pagas e pendentes, por invoiceMonth) em Despesas sem duplicar no pagamento da fatura', () => {
+    const data = makeBaseData({
+      creditCards: [
+        {
+          id: 'card-1',
+          name: 'Cartão Itaú',
+          paymentAccountId: 'acc-op',
+          limitAmount: 10000,
+          closingDay: 15,
+          dueDay: 25,
+          color: '#F59E0B',
+          archived: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+      transactions: [
+        {
+          id: 'tx-sal',
+          description: 'Salário',
+          type: 'income',
+          status: 'paid',
+          amount: 5000,
+          date: '2026-12-05',
+          accountId: 'acc-op',
+          categoryId: 'cat-inc-salary',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'tx-pix',
+          description: 'Energia',
+          type: 'expense',
+          status: 'paid',
+          amount: 176.05,
+          date: '2026-12-08',
+          accountId: 'acc-op',
+          categoryId: 'cat-exp-utilities',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'tx-card-pending',
+          description: 'Fatura Cartão Itaú',
+          type: 'expense',
+          status: 'pending',
+          amount: 2951,
+          date: '2026-11-28',
+          creditCardId: 'card-1',
+          invoiceMonth: '2026-12',
+          accountId: 'acc-op',
+          categoryId: 'cat-exp-other',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'tx-card-pay',
+          description: 'Pagamento fatura',
+          type: 'card_payment',
+          status: 'paid',
+          amount: 2951,
+          date: '2026-12-25',
+          creditCardId: 'card-1',
+          invoiceMonth: '2026-12',
+          accountId: 'acc-op',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+    });
+
+    const range = { startDate: '2026-12-01', endDate: '2026-12-31' };
+    const summary = computePeriodIncomeExpense(data.transactions, data.categories, range);
+    expect(summary.cardExpenses).toBe(2951);
+    expect(summary.totalExpenses).toBeCloseTo(3127.05, 2);
+    expect(summary.investmentCapacity).toBeCloseTo(1872.95, 2);
+    expect(summary.excludedCardPaymentsCount).toBe(1);
+
+    const metrics = computeDashboardMetrics(data, range);
+    expect(metrics.monthlyCardExpenses).toBe(2951);
+    expect(metrics.monthlyExpenses).toBeCloseTo(3127.05, 2);
+
+    const dist = buildExpenseDistribution(data.transactions, data.categories, range);
+    expect(dist.find((d) => d.categoryId === 'cat-exp-other')?.amount).toBe(2951);
+    expect(dist.find((d) => d.categoryId === 'cat-exp-utilities')?.amount).toBeCloseTo(176.05, 2);
   });
 });

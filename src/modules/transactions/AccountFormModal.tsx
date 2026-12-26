@@ -210,14 +210,14 @@ export function AccountFormModal({ open, onClose, editingAccount }: AccountFormM
 
           <div>
             <label className="block text-[12px] font-medium text-app-text-muted mb-1">
-              {editingAccount ? 'Saldo atual da conta hoje' : 'Saldo inicial'}
+              {editingAccount ? 'Qual é o saldo REAL hoje no banco?' : 'Saldo inicial'}
             </label>
             <CurrencyInput value={initialBalance} onChange={setInitialBalance} allowNegative />
             <p className="mt-1 text-[11px] text-app-text-subtle">
               {initialBalance < 0
                 ? `Saldo negativo (${formatBRL(initialBalance)}) — toque no botão − / + para alternar.`
                 : editingAccount
-                  ? 'Ao ajustar o saldo de hoje, o app recalcula a diferença automaticamente sem apagar seus lançamentos.'
+                  ? 'Ex.: se estiver no vermelho (-1.186,18), toque no botão − e digite o valor. O app recalcula automaticamente sem apagar lançamentos.'
                   : 'Toque no botão + / − se a conta estiver no vermelho (cheque especial).'}
             </p>
           </div>

@@ -8,6 +8,7 @@ import {
   formatPercent,
   getCurrentIsoDate,
   getCurrentMonth,
+  shiftMonth,
 } from '@/engine';
 import { useAppStore } from '@/stores/useAppStore';
 import { createId } from '@/utils/id';
@@ -92,7 +93,10 @@ export function CreditCardsTab() {
     const existing = data.transactions.find((t) => t.id === txId);
     const now = new Date().toISOString();
     const safeDay = Math.min(Math.max(1, card.closingDay - 1), 28);
-    const txDate = `${invoiceMonth}-${String(safeDay).padStart(2, '0')}`;
+    const txDate =
+      invoiceMonth === shiftMonth(getCurrentMonth(), 1)
+        ? today
+        : `${invoiceMonth}-${String(safeDay).padStart(2, '0')}`;
 
     await saveTransaction({
       id: txId,
