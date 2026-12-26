@@ -53,7 +53,7 @@ let autoPushTimer: number | null = null;
 let autoPushQueued = false;
 let syncInFlight = false;
 let lastFocusSyncAtMs = 0;
-const AUTO_PUSH_DEBOUNCE_MS = 1200;
+const AUTO_PUSH_DEBOUNCE_MS = 400;
 const FOCUS_SYNC_COOLDOWN_MS = 15_000;
 
 export interface AuthUserInfo {
@@ -312,6 +312,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     }
   };
 
+  const flushPendingAutoPush = () => {
+    if (typeof window === 'undefined') return;
+    if (autoPushTimer !== null) {
+      window.clearTimeout(autoPushTimer);
+      autoPushTimer = null;
+      void runSilentBackgroundPush();
+    }
+  };
+
   const afterLocalMutation = async () => {
     await get().refreshData();
     if (get().workspaceMode === 'real') {
@@ -397,6 +406,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (!focusListenersRegistered && typeof window !== 'undefined') {
         focusListenersRegistered = true;
         document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') {
+            flushPendingAutoPush();
+            return;
+          }
           if (
             document.visibilityState === 'visible' &&
             get().authUser &&
@@ -404,6 +417,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           ) {
             void get().syncWithCloudSmart({ silent: true, force: false });
           }
+        });
+        window.addEventListener('pagehide', () => {
+          flushPendingAutoPush();
         });
         window.addEventListener('focus', () => {
           if (get().authUser && get().workspaceMode === 'real') {

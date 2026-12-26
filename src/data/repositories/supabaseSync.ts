@@ -14,7 +14,12 @@ import type {
   UserSettings,
   WorkspaceData,
 } from '@/domain/types';
-import { DEFAULT_TIMESTAMP, DEFAULT_USER_SETTINGS } from '@/domain/defaults';
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_MILESTONES,
+  DEFAULT_TIMESTAMP,
+  DEFAULT_USER_SETTINGS,
+} from '@/domain/defaults';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -139,7 +144,7 @@ export function mapSettingsFromRow(r: Record<string, unknown>): UserSettings {
   const emergencyReserveMonths: 3 | 6 | 12 =
     reserve === 3 || reserve === 12 ? reserve : 6;
   return {
-    id: String(r.id),
+    id: DEFAULT_USER_SETTINGS.id,
     userId: toOptStr(r.user_id),
     displayName: String(r.display_name ?? DEFAULT_USER_SETTINGS.displayName),
     currency: 'BRL',
@@ -432,7 +437,7 @@ export function mapTransactionToRow(
       ? toDeterministicUuid(t.debtInstallmentId, 'debt_installments', userId)
       : null,
     competence_month: t.competenceMonth ?? null,
-    import_hash: t.importHash ?? null,
+    import_hash: t.importHash?.trim() || null,
     tags: t.tags ?? [],
     notes: t.notes ?? null,
     created_at: t.createdAt,
@@ -709,7 +714,7 @@ export function mapScenarioFromRow(r: Record<string, unknown>): SimulationScenar
 
 export function mapSnapshotToRow(ms: MonthlySnapshot, userId: string): Record<string, unknown> {
   return {
-    id: toDeterministicUuid(ms.id, 'monthly_snapshots', userId),
+    id: toDeterministicUuid(ms.month, 'monthly_snapshots', userId),
     user_id: userId,
     month: ms.month,
     operational_balance: ms.operationalBalance,
@@ -781,6 +786,45 @@ function formatSupabaseError(error: { code?: string; message?: string }, table: 
 
 const UPSERT_BATCH_SIZE = 200;
 
+/**
+ * Remove linhas com a mesma chave de conflito dentro de um mesmo batch de upsert,
+ * evitando o erro PostgreSQL 21000 ("ON CONFLICT DO UPDATE command cannot affect row a second time").
+ * Mantém o registro com `updated_at` mais recente (preferindo datas reais sobre DEFAULT_TIMESTAMP).
+ */
+export function dedupeRowsByConflictKeys(
+  rows: Record<string, unknown>[],
+  onConflict: string,
+): Record<string, unknown>[] {
+  if (rows.length <= 1) return rows;
+  const keys = onConflict
+    .split(',')
+    .map((k) => k.trim())
+    .filter(Boolean);
+  if (keys.length === 0) return rows;
+
+  const byKey = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    const compositeKey = keys.map((k) => String(row[k] ?? '')).join('|');
+    const existing = byKey.get(compositeKey);
+    if (!existing) {
+      byKey.set(compositeKey, row);
+      continue;
+    }
+    const existingTs = typeof existing.updated_at === 'string' ? existing.updated_at : '';
+    const candidateTs = typeof row.updated_at === 'string' ? row.updated_at : '';
+    const existingIsDefault = !existingTs || existingTs === DEFAULT_TIMESTAMP;
+    const candidateIsDefault = !candidateTs || candidateTs === DEFAULT_TIMESTAMP;
+    if (existingIsDefault && !candidateIsDefault) {
+      byKey.set(compositeKey, row);
+    } else if (!existingIsDefault && candidateIsDefault) {
+      // mantém existing com timestamp real
+    } else if (parseIsoMs(candidateTs) >= parseIsoMs(existingTs)) {
+      byKey.set(compositeKey, row);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
 async function upsertInBatches(
   table: string,
   rows: Record<string, unknown>[],
@@ -789,8 +833,9 @@ async function upsertInBatches(
   if (rows.length === 0) return;
   const client = getSupabaseClient();
   if (!client) throw new Error('Supabase não configurado neste ambiente.');
-  for (let i = 0; i < rows.length; i += UPSERT_BATCH_SIZE) {
-    const chunk = rows.slice(i, i + UPSERT_BATCH_SIZE);
+  const deduped = dedupeRowsByConflictKeys(rows, onConflict);
+  for (let i = 0; i < deduped.length; i += UPSERT_BATCH_SIZE) {
+    const chunk = deduped.slice(i, i + UPSERT_BATCH_SIZE);
     const { error } = await client.from(table).upsert(chunk, { onConflict });
     if (error) {
       throw formatSupabaseError(error, table);
@@ -942,7 +987,7 @@ export function decideAutoSyncAction(params: {
   const localMutMs = parseIsoMs(params.lastLocalMutationAt);
   const localMs = Math.max(localDataMs, localMutMs);
   const lastSyncMs = parseIsoMs(params.lastSyncedAt);
-  const hasUnsyncedLocal = localMutMs > 0 && localMutMs > lastSyncMs;
+  const hasUnsyncedLocal = Boolean(params.lastLocalMutationAt);
 
   if (!params.hasRemoteData || !params.remoteData) {
     return localMeaningful ? 'push' : 'noop';
@@ -951,10 +996,13 @@ export function decideAutoSyncAction(params: {
     return 'pull';
   }
   if (hasUnsyncedLocal) {
+    if (lastSyncMs > 0 && remoteMs === lastSyncMs) {
+      return 'push';
+    }
     return localMs >= remoteMs ? 'push' : 'pull';
   }
   if (lastSyncMs > 0) {
-    return remoteMs > lastSyncMs ? 'pull' : 'noop';
+    return remoteMs > 0 && remoteMs !== lastSyncMs ? 'pull' : 'noop';
   }
   if (localMs > remoteMs) {
     return 'push';
@@ -1030,15 +1078,23 @@ export async function pushWorkspaceToSupabase(
   );
   const validRecurrences = data.recurrences.filter(
     (r) =>
+      r.amount > 0 &&
       accountIds.has(toDeterministicUuid(r.accountId, 'accounts', userId)) &&
       categoryIds.has(toDeterministicUuid(r.categoryId, 'categories', userId)),
   );
   const validRecurrenceIds = new Set(
     validRecurrences.map((r) => toDeterministicUuid(r.id, 'recurrences', userId)),
   );
-  const validTxs = data.transactions.filter((t) =>
-    accountIds.has(toDeterministicUuid(t.accountId, 'accounts', userId)),
-  );
+  const validTxs = data.transactions.filter((t) => {
+    const accUuid = toDeterministicUuid(t.accountId, 'accounts', userId);
+    if (t.amount <= 0 || !accountIds.has(accUuid)) return false;
+    if (t.type === 'transfer') {
+      if (!t.destinationAccountId) return false;
+      const destUuid = toDeterministicUuid(t.destinationAccountId, 'accounts', userId);
+      if (destUuid === accUuid || !accountIds.has(destUuid)) return false;
+    }
+    return true;
+  });
   const txIds = new Set(validTxs.map((t) => toDeterministicUuid(t.id, 'transactions', userId)));
   const validInstallments = data.debtInstallments.filter((i) =>
     debtIds.has(toDeterministicUuid(i.debtId, 'debts', userId)),
@@ -1052,8 +1108,9 @@ export async function pushWorkspaceToSupabase(
   const invMovementIds = new Set(
     validInvMovements.map((m) => toDeterministicUuid(m.id, 'investment_movements', userId)),
   );
+  const validMilestones = data.milestones.filter((m) => m.targetAmount > 0);
   const milestoneIds = new Set(
-    data.milestones.map((m) => toDeterministicUuid(m.id, 'milestones', userId)),
+    validMilestones.map((m) => toDeterministicUuid(m.id, 'milestones', userId)),
   );
   const scenarioIds = new Set(
     data.simulationScenarios.map((s) =>
@@ -1061,7 +1118,7 @@ export async function pushWorkspaceToSupabase(
     ),
   );
   const snapshotIds = new Set(
-    data.monthlySnapshots.map((ms) => toDeterministicUuid(ms.id, 'monthly_snapshots', userId)),
+    data.monthlySnapshots.map((ms) => toDeterministicUuid(ms.month, 'monthly_snapshots', userId)),
   );
 
   // Ordem estrita de dependência de FKs
@@ -1110,7 +1167,7 @@ export async function pushWorkspaceToSupabase(
   );
   await upsertInBatches(
     SUPABASE_TABLES.milestones,
-    data.milestones.map((m) => mapMilestoneToRow(m, userId)),
+    validMilestones.map((m) => mapMilestoneToRow(m, userId)),
   );
   await upsertInBatches(
     SUPABASE_TABLES.simulationScenarios,
@@ -1141,8 +1198,22 @@ export async function pushWorkspaceToSupabase(
   await softDeleteRemovedRows(SUPABASE_TABLES.categories, userId, categoryIds, syncedAt);
   await softDeleteRemovedRows(SUPABASE_TABLES.accounts, userId, accountIds, syncedAt);
 
+  // Grava o carimbo final usando o relógio do servidor (Postgres trigger NOW()),
+  // evitando divergência de fuso/relógio entre celular e computador.
+  const client = getSupabaseClient()!;
+  const { data: stampedRow } = await client
+    .from(SUPABASE_TABLES.userSettings)
+    .update({ updated_at: new Date().toISOString() })
+    .eq('user_id', userId)
+    .select('updated_at')
+    .maybeSingle();
+  const serverSyncedAt =
+    stampedRow && typeof stampedRow.updated_at === 'string'
+      ? stampedRow.updated_at
+      : syncedAt;
+
   return {
-    syncedAt,
+    syncedAt: serverSyncedAt,
     counts: {
       accounts: data.accounts.length,
       categories: data.categories.length,
@@ -1153,7 +1224,7 @@ export async function pushWorkspaceToSupabase(
       debtInstallments: validInstallments.length,
       investments: data.investments.length,
       investmentMovements: validInvMovements.length,
-      milestones: data.milestones.length,
+      milestones: validMilestones.length,
       simulationScenarios: data.simulationScenarios.length,
       monthlySnapshots: data.monthlySnapshots.length,
     },
@@ -1214,19 +1285,54 @@ export async function pullWorkspaceFromSupabase(userId: string): Promise<{
     investmentRows.length > 0 ||
     debtRows.length > 0;
 
+  const canonicalCategoryIdByUuid = new Map<string, string>();
+  for (const c of DEFAULT_CATEGORIES) {
+    canonicalCategoryIdByUuid.set(toDeterministicUuid(c.id, 'categories', userId), c.id);
+  }
+  const canonicalMilestoneIdByUuid = new Map<string, string>();
+  for (const m of DEFAULT_MILESTONES) {
+    canonicalMilestoneIdByUuid.set(toDeterministicUuid(m.id, 'milestones', userId), m.id);
+  }
+
   return {
     data: {
       settings,
       accounts: accountRows.map(mapAccountFromRow),
-      categories: categoryRows.map(mapCategoryFromRow),
+      categories: categoryRows.map((row) => {
+        const mapped = mapCategoryFromRow(row);
+        return {
+          ...mapped,
+          id: canonicalCategoryIdByUuid.get(mapped.id) ?? mapped.id,
+        };
+      }),
       creditCards: cardRows.map(mapCreditCardFromRow),
-      recurrences: recurrenceRows.map(mapRecurrenceFromRow),
+      recurrences: recurrenceRows.map((row) => {
+        const mapped = mapRecurrenceFromRow(row);
+        return {
+          ...mapped,
+          categoryId: canonicalCategoryIdByUuid.get(mapped.categoryId) ?? mapped.categoryId,
+        };
+      }),
       debts: debtRows.map(mapDebtFromRow),
-      transactions: txRows.map(mapTransactionFromRow),
+      transactions: txRows.map((row) => {
+        const mapped = mapTransactionFromRow(row);
+        return {
+          ...mapped,
+          categoryId: mapped.categoryId
+            ? (canonicalCategoryIdByUuid.get(mapped.categoryId) ?? mapped.categoryId)
+            : mapped.categoryId,
+        };
+      }),
       debtInstallments: installmentRows.map(mapDebtInstallmentFromRow),
       investments: investmentRows.map(mapInvestmentFromRow),
       investmentMovements: movementRows.map(mapInvestmentMovementFromRow),
-      milestones: milestoneRows.map(mapMilestoneFromRow),
+      milestones: milestoneRows.map((row) => {
+        const mapped = mapMilestoneFromRow(row);
+        return {
+          ...mapped,
+          id: canonicalMilestoneIdByUuid.get(mapped.id) ?? mapped.id,
+        };
+      }),
       simulationScenarios: scenarioRows.map(mapScenarioFromRow),
       monthlySnapshots: snapshotRows.map(mapSnapshotFromRow),
     },

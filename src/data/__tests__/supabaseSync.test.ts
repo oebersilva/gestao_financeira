@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeWorkspaceLatestTimestamp,
   decideAutoSyncAction,
+  dedupeRowsByConflictKeys,
   hasMeaningfulWorkspaceData,
   mapAccountFromRow,
   mapAccountToRow,
@@ -9,6 +10,7 @@ import {
   mapDebtToRow,
   mapInvestmentFromRow,
   mapInvestmentToRow,
+  mapSettingsFromRow,
   mapSnapshotFromRow,
   mapSnapshotToRow,
   mapTransactionFromRow,
@@ -377,5 +379,91 @@ describe('auto-sync helpers (decideAutoSyncAction & timestamps)', () => {
         lastSyncedAt: t2,
       }),
     ).toBe('noop');
+
+    // Clock skew: relógio local estava à frente (t3) mas nuvem tem revisão diferente (t2) e sem edição local -> pull
+    expect(
+      decideAutoSyncAction({
+        localData: localT1,
+        remoteData: remoteT2,
+        hasRemoteData: true,
+        lastLocalMutationAt: null,
+        lastSyncedAt: t3,
+      }),
+    ).toBe('pull');
+
+    // Clock skew: edição local pendente com relógio atrasado (t1 < servidor t2), mas nuvem não mudou -> push
+    expect(
+      decideAutoSyncAction({
+        localData: localT1,
+        remoteData: remoteT2,
+        hasRemoteData: true,
+        lastLocalMutationAt: t1,
+        lastSyncedAt: t2,
+      }),
+    ).toBe('push');
+  });
+
+  it('dedupeRowsByConflictKeys remove duplicatas mantendo o updated_at mais recente', () => {
+    const dupId = toDeterministicUuid('cat-inc-salary', 'categories', USER_A);
+    const deduped = dedupeRowsByConflictKeys(
+      [
+        { id: dupId, name: 'Salários antigo', updated_at: DEFAULT_TIMESTAMP },
+        { id: dupId, name: 'Salários atualizado', updated_at: NOW },
+        { id: 'other-id', name: 'Outra', updated_at: NOW },
+      ],
+      'id',
+    );
+    expect(deduped).toHaveLength(2);
+    expect(deduped.find((r) => r.id === dupId)?.name).toBe('Salários atualizado');
+  });
+
+  it('mapSettingsFromRow normaliza sempre id para DEFAULT_USER_SETTINGS.id', () => {
+    const mapped = mapSettingsFromRow({
+      id: USER_A,
+      user_id: USER_A,
+      display_name: 'Maria',
+      current_age: 38,
+      target_independence_age: 58,
+      life_expectancy_age: 100,
+      desired_retirement_monthly_income: 8000,
+      estimated_social_security_monthly: 0,
+      expected_annual_nominal_return: 0.1,
+      expected_annual_inflation: 0.045,
+      safe_withdrawal_rate_annual: 0.04,
+      emergency_reserve_months: 6,
+      theme: 'dark',
+      created_at: NOW,
+      updated_at: NOW,
+    });
+    expect(mapped.id).toBe(DEFAULT_USER_SETTINGS.id);
+    expect(mapped.displayName).toBe('Maria');
+    expect(mapped.currentAge).toBe(38);
+  });
+
+  it('mapSnapshotToRow gera o mesmo UUID determinístico para o mesmo mês independente do id local', () => {
+    const base: MonthlySnapshot = {
+      id: 'snap-local-a',
+      month: '2026-12',
+      operationalBalance: 0,
+      emergencyReserveTotal: 0,
+      retirementInvestedTotal: 0,
+      goalInvestedTotal: 0,
+      investedTotal: 0,
+      totalDebtBalance: 0,
+      netWorth: 0,
+      grossIncome: 0,
+      taxesAndProvisions: 0,
+      netIncome: 0,
+      essentialExpenses: 0,
+      totalExpenses: 0,
+      passiveIncome: 0,
+      sustainablePassiveIncome: 0,
+      isManualOverride: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const rowA = mapSnapshotToRow(base, USER_A);
+    const rowB = mapSnapshotToRow({ ...base, id: 'snap-local-b' }, USER_A);
+    expect(rowA.id).toBe(rowB.id);
   });
 });

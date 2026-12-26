@@ -19,6 +19,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Cloud,
+  RefreshCw,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/useAppStore';
 import { cn } from '@/utils/id';
@@ -88,6 +89,7 @@ export function AppShell({ children }: AppShellProps) {
   const openAuthModal = useAppStore((s) => s.openAuthModal);
   const syncing = useAppStore((s) => s.syncing);
   const syncError = useAppStore((s) => s.syncError);
+  const syncWithCloudSmart = useAppStore((s) => s.syncWithCloudSmart);
 
   const isDemo = workspaceMode === 'demo';
   const currentTitle =
@@ -311,7 +313,17 @@ export function AppShell({ children }: AppShellProps) {
                     : 'border-app-border bg-app-surface-2 text-app-text-muted hover:bg-app-surface-hover hover:text-app-text',
               )}
             >
-              <Cloud className={cn('h-4 w-4 shrink-0', syncing && 'animate-pulse text-sky-500')} />
+              <span className="relative inline-flex">
+                <Cloud className={cn('h-4 w-4 shrink-0', syncing && 'animate-pulse text-sky-500')} />
+                {authUser && (
+                  <span
+                    className={cn(
+                      'absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-app-surface',
+                      syncError ? 'bg-amber-500' : 'bg-emerald-500',
+                    )}
+                  />
+                )}
+              </span>
               <span className="hidden md:inline max-w-[110px] truncate">
                 {syncing ? 'Sync...' : authUser ? authUser.email.split('@')[0] : 'Nuvem'}
               </span>
@@ -353,6 +365,27 @@ export function AppShell({ children }: AppShellProps) {
               className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold hover:bg-amber-500/25 transition-colors"
             >
               Ir para Dados Reais
+            </button>
+          </div>
+        )}
+
+        {/* Sync Error Actionable Banner */}
+        {authUser && !isDemo && syncError && (
+          <div className="border-b border-amber-500/35 bg-amber-500/12 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-amber-800 dark:text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <Cloud className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="truncate">
+                <strong>Erro ao sincronizar com a nuvem:</strong> {syncError}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void syncWithCloudSmart({ silent: false, force: true })}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold hover:bg-amber-500/25 disabled:opacity-50 transition-colors"
+            >
+              <RefreshCw className={cn('h-3 w-3', syncing && 'animate-spin')} />
+              Tentar novamente
             </button>
           </div>
         )}

@@ -1,4 +1,9 @@
-import { DEFAULT_CATEGORIES, DEFAULT_MILESTONES, DEFAULT_USER_SETTINGS } from '@/domain/defaults';
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_MILESTONES,
+  DEFAULT_TIMESTAMP,
+  DEFAULT_USER_SETTINGS,
+} from '@/domain/defaults';
 import { workspaceBackupSchema } from '@/domain/schemas';
 import type {
   Account,
@@ -43,7 +48,6 @@ export class DexieFinanceRepository implements FinanceRepository {
 
   async initialize(): Promise<void> {
     const existingSettings = await this.db.settings.get(DEFAULT_USER_SETTINGS.id);
-    const categoriesCount = await this.db.categories.count();
 
     if (this.mode === 'demo') {
       const accountsCount = await this.db.accounts.count();
@@ -53,25 +57,70 @@ export class DexieFinanceRepository implements FinanceRepository {
       return;
     }
 
-    // Modo REAL: inicia limpo, apenas com configurações padrão, categorias do sistema e marcos
+    // Modo REAL: inicia limpo e autocorrige eventuais IDs UUID herdados de syncs antigos
     await this.db.transaction(
       'rw',
-      [this.db.settings, this.db.categories, this.db.milestones],
+      [
+        this.db.settings,
+        this.db.categories,
+        this.db.milestones,
+        this.db.transactions,
+        this.db.recurrences,
+      ],
       async () => {
-        if (!existingSettings) {
+        // Autocorreção de settings: unifica qualquer linha com id diferente de 'default-settings'
+        const allSettings = await this.db.settings.toArray();
+        if (allSettings.length === 0) {
           await this.db.settings.put({ ...DEFAULT_USER_SETTINGS });
+        } else if (allSettings.some((s) => s.id !== DEFAULT_USER_SETTINGS.id)) {
+          const sorted = [...allSettings].sort((a, b) => {
+            const aDef = !a.updatedAt || a.updatedAt === DEFAULT_TIMESTAMP;
+            const bDef = !b.updatedAt || b.updatedAt === DEFAULT_TIMESTAMP;
+            if (aDef !== bDef) return aDef ? 1 : -1;
+            return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0);
+          });
+          const best = { ...sorted[0], id: DEFAULT_USER_SETTINGS.id };
+          await this.db.settings.put(best);
+          for (const extra of allSettings) {
+            if (extra.id !== DEFAULT_USER_SETTINGS.id) {
+              await this.db.settings.delete(extra.id);
+            }
+          }
         }
-        if (categoriesCount === 0) {
+
+        const existingCats = await this.db.categories.toArray();
+        if (existingCats.length === 0) {
           await this.db.categories.bulkPut(DEFAULT_CATEGORIES.map((c) => ({ ...c })));
         } else {
-          // Backfill apenas novas categorias padrão do sistema que ainda não existam
+          const catById = new Map(existingCats.map((c) => [c.id, c]));
           for (const cat of DEFAULT_CATEGORIES) {
-            const exists = await this.db.categories.get(cat.id);
-            if (!exists) {
+            const canonical = catById.get(cat.id);
+            const duplicates = existingCats.filter(
+              (c) => c.id !== cat.id && c.isSystem && c.type === cat.type && c.name === cat.name,
+            );
+            if (duplicates.length > 0) {
+              if (!canonical) {
+                const chosen = { ...duplicates[0], id: cat.id };
+                await this.db.categories.put(chosen);
+                catById.set(cat.id, chosen);
+              }
+              for (const dup of duplicates) {
+                const txs = await this.db.transactions.where('categoryId').equals(dup.id).toArray();
+                for (const tx of txs) {
+                  await this.db.transactions.put({ ...tx, categoryId: cat.id });
+                }
+                const recs = await this.db.recurrences.where('categoryId').equals(dup.id).toArray();
+                for (const rec of recs) {
+                  await this.db.recurrences.put({ ...rec, categoryId: cat.id });
+                }
+                await this.db.categories.delete(dup.id);
+              }
+            } else if (!canonical) {
               await this.db.categories.put({ ...cat });
             }
           }
         }
+
         const milestonesCount = await this.db.milestones.count();
         if (milestonesCount === 0) {
           await this.db.milestones.bulkPut(DEFAULT_MILESTONES.map((m) => ({ ...m })));
@@ -150,8 +199,10 @@ export class DexieFinanceRepository implements FinanceRepository {
       this.db.monthlySnapshots.toArray(),
     ]);
 
+    const fallbackSettings = settings ?? (await this.db.settings.toCollection().first());
+
     return {
-      settings: settings ?? { ...DEFAULT_USER_SETTINGS },
+      settings: fallbackSettings ?? { ...DEFAULT_USER_SETTINGS },
       accounts,
       creditCards,
       categories,
@@ -792,7 +843,7 @@ export class DexieFinanceRepository implements FinanceRepository {
       for (const table of tables) {
         await table.clear();
       }
-      await this.db.settings.put(payload.settings);
+      await this.db.settings.put({ ...payload.settings, id: DEFAULT_USER_SETTINGS.id });
       if (payload.accounts.length) await this.db.accounts.bulkPut(payload.accounts);
       if (payload.creditCards?.length) await this.db.creditCards.bulkPut(payload.creditCards);
       if (payload.categories.length) await this.db.categories.bulkPut(payload.categories);

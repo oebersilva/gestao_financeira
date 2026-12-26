@@ -293,4 +293,76 @@ describe('data/DexieFinanceRepository', () => {
     const after = await repo.loadAll();
     expect(after.milestones.some((m) => m.id === 'ms-custom-1')).toBe(false);
   });
+
+  it('normaliza settings.id UUID ao importar backup e autocorrige categorias de sistema duplicadas', async () => {
+    const repo = new DexieFinanceRepository('real');
+    await repo.initialize();
+    const now = new Date().toISOString();
+    const base = await repo.exportBackup();
+
+    // Simula backup vindo de pull antigo onde settings e categorias de sistema vieram com UUID
+    const uuidSettingsId = '99999999-9999-4999-8999-999999999999';
+    const uuidSalaryCatId = '88888888-8888-4888-8888-888888888888';
+    const importedData = {
+      ...base.data,
+      settings: {
+        ...base.data.settings,
+        id: uuidSettingsId,
+        displayName: 'Eber',
+        currentAge: 40,
+        desiredRetirementMonthlyIncome: 12000,
+        updatedAt: now,
+      },
+      accounts: [
+        {
+          id: 'acc-heal',
+          name: 'Conta Teste',
+          type: 'checking' as const,
+          purpose: 'operational' as const,
+          initialBalance: 500,
+          color: '#3B82F6',
+          archived: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      categories: [
+        ...base.data.categories.map((c) =>
+          c.id === 'cat-inc-salary' ? { ...c, id: uuidSalaryCatId } : c,
+        ),
+      ],
+      transactions: [
+        {
+          id: 'tx-heal',
+          description: 'Salário',
+          type: 'income' as const,
+          status: 'paid' as const,
+          amount: 5000,
+          date: '2026-12-05',
+          accountId: 'acc-heal',
+          categoryId: uuidSalaryCatId,
+          competenceMonth: '2026-12',
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    };
+
+    await repo.importBackup({
+      ...base,
+      data: importedData,
+    });
+
+    // Ao inicializar novamente, deve deduplicar a categoria UUID e manter o settings normalizado
+    await repo.initialize();
+    const healed = await repo.loadAll();
+    expect(healed.settings.id).toBe('default-settings');
+    expect(healed.settings.displayName).toBe('Eber');
+    expect(healed.settings.currentAge).toBe(40);
+    expect(healed.settings.desiredRetirementMonthlyIncome).toBe(12000);
+    expect(healed.categories.filter((c) => c.name === 'Salários' && c.type === 'income')).toHaveLength(1);
+    expect(healed.categories.some((c) => c.id === 'cat-inc-salary')).toBe(true);
+    expect(healed.categories.some((c) => c.id === uuidSalaryCatId)).toBe(false);
+    expect(healed.transactions.find((t) => t.id === 'tx-heal')?.categoryId).toBe('cat-inc-salary');
+  });
 });
