@@ -145,4 +145,51 @@ describe('engine/simulator', () => {
     expect(zeroTable.every((r) => r.monthlyWithdrawal === 0)).toBe(true);
     expect(zeroTable.every((r) => r.monthsUntilDepletion === null)).toBe(true);
   });
+
+  it('suporta aportes pontuais extras e meses sem aporte (skip) com precisão contábil', () => {
+    const baseInput = {
+      mode: 'future_value' as const,
+      initialCapital: 1000,
+      contributionAmount: 500,
+      contributionFrequency: 'monthly' as const,
+      contributionTiming: 'end' as const,
+      rateValue: 0.01,
+      rateUnit: 'monthly' as const,
+      termValue: 12,
+      termUnit: 'months' as const,
+      annualInflation: 0.045,
+      incomeTaxMode: 'exempt' as const,
+    };
+
+    const baseline = runInvestmentSimulation(baseInput);
+    const withExtra = runInvestmentSimulation({
+      ...baseInput,
+      variableContributions: [{ fromMonth: 6, toMonth: 6, amount: 5000, kind: 'extra' }],
+    });
+    const m6 = withExtra.schedule.find((r) => r.month === 6)!;
+    expect(m6.contribution).toBe(5500);
+    expect(m6.extraContribution).toBe(5000);
+    expect(withExtra.totalInvested).toBe(baseline.totalInvested + 5000);
+    expect(withExtra.grossFutureValue).toBeGreaterThan(baseline.grossFutureValue + 5000);
+
+    const withSkip = runInvestmentSimulation({
+      ...baseInput,
+      variableContributions: [{ fromMonth: 3, toMonth: 4, amount: 0, kind: 'skip' }],
+    });
+    expect(withSkip.schedule.find((r) => r.month === 3)?.contribution).toBe(0);
+    expect(withSkip.schedule.find((r) => r.month === 3)?.isSkipped).toBe(true);
+    expect(withSkip.schedule.find((r) => r.month === 4)?.contribution).toBe(0);
+    expect(withSkip.schedule.find((r) => r.month === 4)?.isSkipped).toBe(true);
+    expect(withSkip.schedule.find((r) => r.month === 3)?.monthlyYield).toBeGreaterThan(0);
+    expect(withSkip.totalInvested).toBe(baseline.totalInvested - 1000);
+
+    const combined = runInvestmentSimulation({
+      ...baseInput,
+      variableContributions: [
+        { fromMonth: 6, toMonth: 6, amount: 5000, kind: 'extra' },
+        { fromMonth: 3, toMonth: 4, amount: 0, kind: 'skip' },
+      ],
+    });
+    expect(combined.totalInvested).toBe(1000 + 10 * 500 + 5000);
+  });
 });

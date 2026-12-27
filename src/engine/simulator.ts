@@ -24,10 +24,15 @@ export type TermUnit = 'days' | 'months' | 'years';
 
 export type IncomeTaxMode = 'exempt' | 'regressive_br' | 'fixed_15' | 'custom';
 
+export type ContributionAdjustmentKind = 'override' | 'extra' | 'skip';
+
 export interface VariableContributionRule {
+  id?: string;
   fromMonth: number;
   toMonth: number;
   amount: number;
+  kind?: ContributionAdjustmentKind; // default: 'override' (retrocompatível)
+  label?: string;
 }
 
 export interface VariableRateRule {
@@ -61,6 +66,8 @@ export interface MonthlySimulationRow {
   month: number;
   dateLabel?: string;
   contribution: number;
+  extraContribution: number;
+  isSkipped: boolean;
   monthlyRatePct: number;
   monthlyYield: number;
   grossBalance: number;
@@ -118,26 +125,55 @@ function resolveContributionForMonth(
   baseAmount: number,
   frequency: ContributionFrequency,
   variableRules?: VariableContributionRule[],
-): Decimal {
-  let effectiveBase = baseAmount;
-  if (variableRules && variableRules.length > 0) {
-    const matched = variableRules.find((r) => month >= r.fromMonth && month <= r.toMonth);
-    if (matched) effectiveBase = matched.amount;
-  }
-  if (effectiveBase <= 0) return new Decimal(0);
+): { total: Decimal; extra: Decimal; isSkipped: boolean } {
+  const isSkipped = Boolean(
+    variableRules?.some((r) => r.kind === 'skip' && month >= r.fromMonth && month <= r.toMonth),
+  );
 
-  switch (frequency) {
-    case 'weekly':
-      return toDecimal(effectiveBase).times(52).dividedBy(12);
-    case 'monthly':
-      return toDecimal(effectiveBase);
-    case 'quarterly':
-      return month % 3 === 1 ? toDecimal(effectiveBase) : new Decimal(0);
-    case 'semiannual':
-      return month % 6 === 1 ? toDecimal(effectiveBase) : new Decimal(0);
-    case 'annual':
-      return month % 12 === 1 ? toDecimal(effectiveBase) : new Decimal(0);
+  let baseContrib = new Decimal(0);
+  if (!isSkipped) {
+    let effectiveBase = baseAmount;
+    if (variableRules && variableRules.length > 0) {
+      const matched = variableRules.find(
+        (r) => (!r.kind || r.kind === 'override') && month >= r.fromMonth && month <= r.toMonth,
+      );
+      if (matched) effectiveBase = matched.amount;
+    }
+    if (effectiveBase > 0) {
+      switch (frequency) {
+        case 'weekly':
+          baseContrib = toDecimal(effectiveBase).times(52).dividedBy(12);
+          break;
+        case 'monthly':
+          baseContrib = toDecimal(effectiveBase);
+          break;
+        case 'quarterly':
+          baseContrib = month % 3 === 1 ? toDecimal(effectiveBase) : new Decimal(0);
+          break;
+        case 'semiannual':
+          baseContrib = month % 6 === 1 ? toDecimal(effectiveBase) : new Decimal(0);
+          break;
+        case 'annual':
+          baseContrib = month % 12 === 1 ? toDecimal(effectiveBase) : new Decimal(0);
+          break;
+      }
+    }
   }
+
+  let extra = new Decimal(0);
+  if (variableRules && variableRules.length > 0) {
+    for (const r of variableRules) {
+      if (r.kind === 'extra' && month >= r.fromMonth && month <= r.toMonth && r.amount > 0) {
+        extra = extra.plus(toDecimal(r.amount));
+      }
+    }
+  }
+
+  return {
+    total: baseContrib.plus(extra),
+    extra,
+    isSkipped,
+  };
 }
 
 function equivalentMonthlyContribution(
@@ -193,12 +229,13 @@ function simulateTrajectory(
       }
     }
 
-    const contrib = resolveContributionForMonth(
+    const resolvedContrib = resolveContributionForMonth(
       m,
       overrideContribution,
       input.contributionFrequency,
       input.variableContributions,
     );
+    const contrib = resolvedContrib.total;
 
     const startBal = balance;
     let yieldVal: Decimal;
@@ -241,6 +278,8 @@ function simulateTrajectory(
     schedule.push({
       month: m,
       contribution: roundMoney(contrib),
+      extraContribution: roundMoney(resolvedContrib.extra),
+      isSkipped: resolvedContrib.isSkipped,
       monthlyRatePct: mRate.times(100).toDecimalPlaces(4).toNumber(),
       monthlyYield: roundMoney(yieldVal),
       grossBalance: roundMoney(balance),
@@ -293,10 +332,10 @@ export function runInvestmentSimulation(
     const monthsInt = Math.max(1, Math.round(baseMonths));
     finalMonths = monthsInt;
 
-    // Bissecção robusta funciona com aportes periódicos, taxas variáveis, zero e taxa adm!
+    // Bissecção robusta funciona com aportes periódicos, taxas variáveis, zero, pulos, extras e taxa adm!
     const evalFv = (monthlyC: number) =>
       simulateTrajectory(
-        { ...input, contributionFrequency: 'monthly', variableContributions: undefined },
+        { ...input, contributionFrequency: 'monthly' },
         monthsInt,
         baseMonthlyRate,
         monthlyC,
@@ -327,7 +366,7 @@ export function runInvestmentSimulation(
     } else {
       const monthlyC = Math.max(0, input.contributionAmount);
       const traj = simulateTrajectory(
-        { ...input, variableContributions: undefined },
+        input,
         maxMonths,
         baseMonthlyRate,
         monthlyC,
@@ -375,7 +414,7 @@ export function runInvestmentSimulation(
 
   const effectiveInput: InvestmentSimulatorInput =
     input.mode === 'required_contribution'
-      ? { ...input, contributionFrequency: 'monthly', variableContributions: undefined }
+      ? { ...input, contributionFrequency: 'monthly' }
       : input.mode === 'required_rate'
         ? { ...input, variableRates: undefined }
         : input;

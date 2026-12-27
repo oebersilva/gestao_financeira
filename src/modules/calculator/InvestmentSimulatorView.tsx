@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   ChevronDown,
@@ -8,6 +8,10 @@ import {
   ArrowRight,
   Info,
   Wallet,
+  Plus,
+  PauseCircle,
+  PlayCircle,
+  X,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -34,6 +38,7 @@ import {
   type RateUnit,
   type SimulatorMode,
   type TermUnit,
+  type VariableContributionRule,
 } from '@/engine';
 import { useAppStore } from '@/stores/useAppStore';
 import { cn, createId } from '@/utils/id';
@@ -117,7 +122,15 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const taxMode = 'regressive_br' as const;
   const adminFeePct = 0;
   const [scenarioName, setScenarioName] = useState('');
-  const [showTable, setShowTable] = useState(false);
+  const [showTable, setShowTable] = useState(true);
+  const [tableViewMode, setTableViewMode] = useState<'all' | 'annual' | 'adjusted'>('all');
+  const [contributionRules, setContributionRules] = useState<VariableContributionRule[]>([]);
+  const [ruleMode, setRuleMode] = useState<'extra' | 'skip'>('extra');
+  const [ruleFromMonthText, setRuleFromMonthText] = useState('12');
+  const [ruleToMonthText, setRuleToMonthText] = useState('');
+  const [ruleExtraAmount, setRuleExtraAmount] = useState(0);
+  const [ruleLabel, setRuleLabel] = useState('');
+  const ruleBarRef = useRef<HTMLDivElement>(null);
 
   const savedScenarios = useMemo(
     () =>
@@ -143,6 +156,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         annualInflation: inflationPct / 100,
         incomeTaxMode: taxMode,
         annualAdminFee: adminFeePct / 100,
+        variableContributions: contributionRules.length > 0 ? contributionRules : undefined,
       });
     } catch {
       return null;
@@ -161,7 +175,122 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
     inflationPct,
     taxMode,
     adminFeePct,
+    contributionRules,
   ]);
+
+  const filteredScheduleRows = useMemo(() => {
+    if (!result) return [];
+    if (tableViewMode === 'all') return result.schedule;
+    if (tableViewMode === 'adjusted') {
+      return result.schedule.filter((r) => r.isSkipped || r.extraContribution > 0);
+    }
+    const lastMonth = result.schedule.length;
+    return result.schedule.filter(
+      (r) =>
+        r.month === 1 ||
+        r.month % 12 === 0 ||
+        r.month === lastMonth ||
+        r.isSkipped ||
+        r.extraContribution > 0,
+    );
+  }, [result, tableViewMode]);
+
+  const handleAddContributionRule = (e: React.FormEvent) => {
+    e.preventDefault();
+    const maxMonth = Math.max(1, result?.months ?? 1200);
+    const parsedFrom = Math.round(parseDecimalInput(ruleFromMonthText));
+    if (!parsedFrom || parsedFrom < 1) {
+      pushToast('error', 'Informe um mês inicial válido (a partir do mês 1).');
+      return;
+    }
+    const fromMonth = Math.min(maxMonth, parsedFrom);
+    const parsedTo = ruleToMonthText.trim()
+      ? Math.round(parseDecimalInput(ruleToMonthText))
+      : fromMonth;
+    const toMonth = Math.min(maxMonth, Math.max(fromMonth, parsedTo || fromMonth));
+
+    if (ruleMode === 'extra' && ruleExtraAmount <= 0) {
+      pushToast('error', 'Informe um valor adicional maior que zero.');
+      return;
+    }
+
+    const newRule: VariableContributionRule = {
+      id: createId('rule'),
+      fromMonth,
+      toMonth,
+      amount: ruleMode === 'extra' ? ruleExtraAmount : 0,
+      kind: ruleMode,
+      label: ruleLabel.trim() || undefined,
+    };
+
+    setContributionRules((prev) => [...prev, newRule]);
+    setRuleToMonthText('');
+    setRuleExtraAmount(0);
+    setRuleLabel('');
+    setShowTable(true);
+    pushToast(
+      'success',
+      ruleMode === 'extra'
+        ? `Aporte extra adicionado no período M${fromMonth}${toMonth > fromMonth ? `–M${toMonth}` : ''}.`
+        : `Aporte pausado no período M${fromMonth}${toMonth > fromMonth ? `–M${toMonth}` : ''}.`,
+    );
+  };
+
+  const handleRemoveContributionRule = (id: string) => {
+    setContributionRules((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  const handleToggleSkipMonth = (month: number) => {
+    setContributionRules((prev) => {
+      const exactIdx = prev.findIndex(
+        (r) => r.kind === 'skip' && r.fromMonth === month && r.toMonth === month,
+      );
+      if (exactIdx >= 0) {
+        return prev.filter((_, idx) => idx !== exactIdx);
+      }
+      const coveringRangeIdx = prev.findIndex(
+        (r) => r.kind === 'skip' && month >= r.fromMonth && month <= r.toMonth,
+      );
+      if (coveringRangeIdx >= 0) {
+        const range = prev[coveringRangeIdx];
+        const next = prev.filter((_, idx) => idx !== coveringRangeIdx);
+        if (range.fromMonth < month) {
+          next.push({
+            ...range,
+            id: createId('rule'),
+            toMonth: month - 1,
+          });
+        }
+        if (range.toMonth > month) {
+          next.push({
+            ...range,
+            id: createId('rule'),
+            fromMonth: month + 1,
+          });
+        }
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          id: createId('rule'),
+          fromMonth: month,
+          toMonth: month,
+          amount: 0,
+          kind: 'skip',
+          label: 'Mês sem aporte',
+        },
+      ];
+    });
+  };
+
+  const handleQuickExtraForMonth = (month: number) => {
+    setRuleMode('extra');
+    setRuleFromMonthText(String(month));
+    setRuleToMonthText('');
+    setShowTable(true);
+    ruleBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const withdrawalBaseCapital = useMemo(() => {
     if (withdrawalBaseMode === 'custom') return customWithdrawalCapital;
@@ -233,6 +362,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         targetFV,
         inflationPct,
         taxMode,
+        contributionRules,
       },
       results: {
         netFutureValue: result.netFutureValue,
@@ -685,6 +815,366 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
             </div>
           </Card>
 
+          {/* Tabela descritiva dos aportes e evolução + ajustes pontuais (logo abaixo do gráfico) */}
+          <Card className="overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                <h3 className="text-[14.5px] font-bold text-app-text">
+                  Evolução detalhada dos aportes e rendimentos ({result.schedule.length} meses)
+                </h3>
+                <p className="text-[11.5px] text-app-text-muted">
+                  Adicione aportes pontuais extras (ex.: 13º, comissão) ou pause meses apertados direto na tabela.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-lg border border-app-border bg-app-surface-2 p-0.5 text-[11px] font-semibold">
+                  {(
+                    [
+                      { id: 'all', label: 'Todos' },
+                      { id: 'annual', label: 'Anual' },
+                      { id: 'adjusted', label: `Alterados (${contributionRules.length})` },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setTableViewMode(opt.id);
+                        setShowTable(true);
+                      }}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 transition-colors whitespace-nowrap',
+                        tableViewMode === opt.id
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-app-text-muted hover:text-app-text',
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTable((v) => !v)}
+                  aria-label={showTable ? 'Recolher tabela' : 'Expandir tabela'}
+                  className="rounded-lg border border-app-border bg-app-surface-2 p-1.5 text-app-text-muted hover:bg-app-surface-hover hover:text-app-text"
+                >
+                  {showTable ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            {showTable && (
+              <>
+                {/* Barra de ajustes pontuais: aporte extra ou pular mês */}
+                <div
+                  ref={ruleBarRef}
+                  className="border-t border-app-border bg-app-surface-2/50 px-4 sm:px-5 py-3.5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex rounded-xl border border-app-border bg-app-surface p-0.5 text-[11.5px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setRuleMode('extra')}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors',
+                          ruleMode === 'extra'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-app-text-muted hover:text-app-text',
+                        )}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Aporte pontual (extra)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRuleMode('skip')}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors',
+                          ruleMode === 'skip'
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'text-app-text-muted hover:text-app-text',
+                        )}
+                      >
+                        <PauseCircle className="h-3.5 w-3.5" />
+                        Pausar aporte (mês apertado)
+                      </button>
+                    </div>
+
+                    {contributionRules.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setContributionRules([])}
+                        className="text-[11px] font-medium text-rose-500 hover:underline"
+                      >
+                        Limpar ajustes ({contributionRules.length})
+                      </button>
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={handleAddContributionRule}
+                    className="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end"
+                  >
+                    <div className="md:col-span-2">
+                      <label className="block text-[11px] font-medium text-app-text-muted mb-1">
+                        Mês inicial
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="Ex.: 12"
+                        value={ruleFromMonthText}
+                        onChange={(e) => {
+                          if (/^\d*$/.test(e.target.value)) setRuleFromMonthText(e.target.value);
+                        }}
+                        className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[12.5px] tabular-nums"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-[11px] font-medium text-app-text-muted mb-1">
+                        Até o mês (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="Mesmo mês"
+                        value={ruleToMonthText}
+                        onChange={(e) => {
+                          if (/^\d*$/.test(e.target.value)) setRuleToMonthText(e.target.value);
+                        }}
+                        className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[12.5px] tabular-nums"
+                      />
+                    </div>
+                    {ruleMode === 'extra' && (
+                      <div className="col-span-2 md:col-span-3">
+                        <label className="block text-[11px] font-medium text-app-text-muted mb-1">
+                          Valor adicional
+                        </label>
+                        <CurrencyInput value={ruleExtraAmount} onChange={setRuleExtraAmount} />
+                      </div>
+                    )}
+                    <div className={cn('col-span-2', ruleMode === 'extra' ? 'md:col-span-3' : 'md:col-span-6')}>
+                      <label className="block text-[11px] font-medium text-app-text-muted mb-1">
+                        Motivo (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={ruleLabel}
+                        onChange={(e) => setRuleLabel(e.target.value)}
+                        placeholder={
+                          ruleMode === 'extra'
+                            ? 'Ex.: 13º salário, bônus, venda...'
+                            : 'Ex.: Mês apertado, IPVA, viagem...'
+                        }
+                        className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[12.5px]"
+                      />
+                    </div>
+                    <div className="col-span-2 md:col-span-2">
+                      <button
+                        type="submit"
+                        className={cn(
+                          'w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[12px] font-semibold transition-colors whitespace-nowrap',
+                          ruleMode === 'extra'
+                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950',
+                        )}
+                      >
+                        {ruleMode === 'extra' ? (
+                          <>
+                            <Plus className="h-3.5 w-3.5" />
+                            Adicionar extra
+                          </>
+                        ) : (
+                          <>
+                            <PauseCircle className="h-3.5 w-3.5" />
+                            Pausar aporte
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </form>
+
+                  {contributionRules.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {contributionRules.map((rule) => {
+                        const periodLabel =
+                          rule.toMonth > rule.fromMonth
+                            ? `M${rule.fromMonth}–M${rule.toMonth}`
+                            : `M${rule.fromMonth}`;
+                        const isSkip = rule.kind === 'skip';
+                        return (
+                          <span
+                            key={rule.id ?? `${rule.kind}-${rule.fromMonth}-${rule.toMonth}`}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium',
+                              isSkip
+                                ? 'border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                                : 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+                            )}
+                          >
+                            <strong>{periodLabel}</strong>
+                            <span>
+                              {isSkip
+                                ? 'Sem aporte'
+                                : `+${formatBRL(rule.amount, false)} extra`}
+                            </span>
+                            {rule.label && (
+                              <span className="opacity-80">· {rule.label}</span>
+                            )}
+                            {rule.id && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveContributionRule(rule.id!)}
+                                aria-label="Remover ajuste"
+                                className="rounded-full p-0.5 hover:bg-black/15"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            )}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Tabela descritiva */}
+                <div className="border-t border-app-border overflow-x-auto max-h-[400px] overflow-y-auto">
+                  {filteredScheduleRows.length === 0 ? (
+                    <div className="px-5 py-8 text-center text-[12.5px] text-app-text-muted">
+                      Nenhum mês com ajuste ainda. Use o formulário acima ou clique em{' '}
+                      <strong>Pular</strong> / <strong>+ Extra</strong> em qualquer linha.
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-[12px]">
+                      <thead className="sticky top-0 z-10 bg-app-surface-2 text-[10.5px] uppercase tracking-wider text-app-text-subtle border-b border-app-border">
+                        <tr>
+                          <th className="px-4 py-2.5">Mês</th>
+                          <th className="px-4 py-2.5 text-right">Aporte no mês</th>
+                          <th className="px-4 py-2.5 text-right">Juros no mês</th>
+                          <th className="px-4 py-2.5 text-right">Juros acumulados</th>
+                          <th className="px-4 py-2.5 text-right">Total aportado</th>
+                          <th className="px-4 py-2.5 text-right">Saldo líquido</th>
+                          <th className="px-4 py-2.5 text-right">Poder de compra</th>
+                          <th className="px-4 py-2.5 text-right">Ações</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-app-border tabular-nums">
+                        {filteredScheduleRows.map((row) => {
+                          const yearNum = Math.ceil(row.month / 12);
+                          return (
+                            <tr
+                              key={row.month}
+                              className={cn(
+                                'hover:bg-app-surface-hover/40 transition-colors',
+                                row.isSkipped && 'bg-amber-500/5',
+                                row.extraContribution > 0 && 'bg-emerald-500/5',
+                              )}
+                            >
+                              <td className="px-4 py-2 font-medium whitespace-nowrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span>M{row.month}</span>
+                                  <span className="text-[10.5px] text-app-text-subtle">
+                                    (A{yearNum})
+                                  </span>
+                                  {row.isSkipped && (
+                                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-600 dark:text-amber-300">
+                                      Sem aporte
+                                    </span>
+                                  )}
+                                  {row.extraContribution > 0 && (
+                                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                      + Extra
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-4 py-2 text-right whitespace-nowrap">
+                                <div
+                                  className={cn(
+                                    'font-medium',
+                                    row.isSkipped && row.extraContribution === 0
+                                      ? 'text-amber-500'
+                                      : row.extraContribution > 0
+                                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                        : 'text-app-text',
+                                  )}
+                                >
+                                  {formatBRL(row.contribution)}
+                                </div>
+                                {row.extraContribution > 0 && (
+                                  <div className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80">
+                                    incl. +{formatBRL(row.extraContribution, false)} extra
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-4 py-2 text-right text-amber-500 font-medium whitespace-nowrap">
+                                {formatBRL(row.monthlyYield)}
+                              </td>
+                              <td className="px-4 py-2 text-right text-emerald-500 whitespace-nowrap">
+                                {formatBRL(row.totalYield)}
+                              </td>
+                              <td className="px-4 py-2 text-right text-app-text-muted whitespace-nowrap">
+                                {formatBRL(row.totalInvested)}
+                              </td>
+                              <td className="px-4 py-2 text-right font-semibold whitespace-nowrap">
+                                {formatBRL(row.netBalance)}
+                              </td>
+                              <td className="px-4 py-2 text-right text-sky-500 whitespace-nowrap">
+                                {formatBRL(row.realBalance)}
+                              </td>
+                              <td className="px-4 py-2 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleSkipMonth(row.month)}
+                                    title={
+                                      row.isSkipped
+                                        ? 'Retomar aporte neste mês'
+                                        : 'Não aportar neste mês'
+                                    }
+                                    className={cn(
+                                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors',
+                                      row.isSkipped
+                                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                                        : 'border-app-border bg-app-surface text-app-text-muted hover:border-amber-500/40 hover:text-amber-500',
+                                    )}
+                                  >
+                                    {row.isSkipped ? (
+                                      <>
+                                        <PlayCircle className="h-3 w-3" />
+                                        Retomar
+                                      </>
+                                    ) : (
+                                      <>
+                                        <PauseCircle className="h-3 w-3" />
+                                        Pular
+                                      </>
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickExtraForMonth(row.month)}
+                                    title="Adicionar aporte extra neste mês"
+                                    className="inline-flex items-center gap-0.5 rounded-md border border-app-border bg-app-surface px-2 py-0.5 text-[10.5px] font-semibold text-app-text-muted hover:border-emerald-500/40 hover:text-emerald-500 transition-colors"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                    Extra
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </>
+            )}
+          </Card>
+
           {/* Simulador de Saques Mensais (Pós-Acumulação / Liberdade) */}
           <Card className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -993,52 +1483,6 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
               )}
             </Card>
           )}
-
-          {/* Tabela mês a mês */}
-          <Card className="overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowTable((v) => !v)}
-              className="w-full px-5 py-3.5 flex items-center justify-between text-[13px] font-semibold hover:bg-app-surface-hover/40"
-            >
-              <span>Tabela detalhada mês a mês ({result.schedule.length} meses)</span>
-              {showTable ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-            </button>
-            {showTable && (
-              <div className="border-t border-app-border overflow-x-auto max-h-[380px] overflow-y-auto">
-                <table className="w-full text-left text-[12px]">
-                  <thead className="sticky top-0 bg-app-surface-2 text-[10.5px] uppercase tracking-wider text-app-text-subtle border-b border-app-border">
-                    <tr>
-                      <th className="px-4 py-2">Mês</th>
-                      <th className="px-4 py-2 text-right">Aporte</th>
-                      <th className="px-4 py-2 text-right">Rendimento</th>
-                      <th className="px-4 py-2 text-right">Total aplicado</th>
-                      <th className="px-4 py-2 text-right">Saldo bruto</th>
-                      <th className="px-4 py-2 text-right">Saldo líquido</th>
-                      <th className="px-4 py-2 text-right">Real hoje</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-app-border tabular-nums">
-                    {result.schedule.map((row) => (
-                      <tr key={row.month} className="hover:bg-app-surface-hover/40">
-                        <td className="px-4 py-2 font-medium">{row.month}</td>
-                        <td className="px-4 py-2 text-right">{formatBRL(row.contribution)}</td>
-                        <td className="px-4 py-2 text-right text-emerald-500">
-                          {formatBRL(row.monthlyYield)}
-                        </td>
-                        <td className="px-4 py-2 text-right text-app-text-muted">
-                          {formatBRL(row.totalInvested)}
-                        </td>
-                        <td className="px-4 py-2 text-right">{formatBRL(row.grossBalance)}</td>
-                        <td className="px-4 py-2 text-right font-semibold">{formatBRL(row.netBalance)}</td>
-                        <td className="px-4 py-2 text-right text-sky-500">{formatBRL(row.realBalance)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
         </>
       )}
     </div>
