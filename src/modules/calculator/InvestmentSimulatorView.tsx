@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   ResponsiveContainer,
+  ComposedChart,
   AreaChart,
   Area,
   LineChart,
@@ -634,11 +635,11 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
           <Card>
             <CardHeader
               title="Evolução patrimonial simulada"
-              subtitle="Compare o total aplicado, saldo bruto e poder de compra real descontado da inflação."
+              subtitle="Compare o total aportado, saldo líquido, poder de compra hoje e os juros gerados mês a mês (eixo direito)."
             />
             <div className="h-[290px] px-3 pb-4">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={result.schedule}>
+                <ComposedChart data={result.schedule}>
                   <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                   <XAxis
                     dataKey="month"
@@ -648,11 +649,21 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     tickLine={false}
                   />
                   <YAxis
+                    yAxisId="wealth"
                     tick={{ fill: axisColor, fontSize: 11 }}
                     tickFormatter={(v) => formatCompactBRL(v)}
                     axisLine={false}
                     tickLine={false}
                     width={66}
+                  />
+                  <YAxis
+                    yAxisId="yield"
+                    orientation="right"
+                    tick={{ fill: '#f59e0b', fontSize: 11 }}
+                    tickFormatter={(v) => formatCompactBRL(v)}
+                    axisLine={false}
+                    tickLine={false}
+                    width={60}
                   />
                   <Tooltip
                     formatter={(v: number) => formatBRL(v)}
@@ -665,10 +676,11 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     }}
                   />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
-                  <Area type="monotone" dataKey="netBalance" name="Saldo líquido" stroke="#10B981" fill="#10B981" fillOpacity={0.25} />
-                  <Area type="monotone" dataKey="realBalance" name="Poder de compra hoje" stroke="#38BDF8" fill="#38BDF8" fillOpacity={0.18} />
-                  <Area type="monotone" dataKey="totalInvested" name="Total aportado" stroke="#94a3b8" fill="#94a3b8" fillOpacity={0.12} />
-                </AreaChart>
+                  <Area yAxisId="wealth" type="monotone" dataKey="netBalance" name="Saldo líquido" stroke="#10B981" fill="#10B981" fillOpacity={0.25} />
+                  <Area yAxisId="wealth" type="monotone" dataKey="realBalance" name="Poder de compra hoje" stroke="#38BDF8" fill="#38BDF8" fillOpacity={0.18} />
+                  <Area yAxisId="wealth" type="monotone" dataKey="totalInvested" name="Total aportado" stroke="#94a3b8" fill="#94a3b8" fillOpacity={0.12} />
+                  <Line yAxisId="yield" type="monotone" dataKey="monthlyYield" name="Juros gerados no mês" stroke="#F59E0B" strokeWidth={2.2} dot={false} activeDot={{ r: 4 }} />
+                </ComposedChart>
               </ResponsiveContainer>
             </div>
           </Card>
