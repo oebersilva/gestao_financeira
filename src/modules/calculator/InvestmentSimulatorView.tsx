@@ -125,8 +125,9 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const [showTable, setShowTable] = useState(true);
   const [tableViewMode, setTableViewMode] = useState<'all' | 'annual' | 'adjusted'>('all');
   const [contributionRules, setContributionRules] = useState<VariableContributionRule[]>([]);
+  const [ruleFormOpen, setRuleFormOpen] = useState(false);
   const [ruleMode, setRuleMode] = useState<'extra' | 'skip'>('extra');
-  const [ruleFromMonthText, setRuleFromMonthText] = useState('12');
+  const [ruleFromMonthText, setRuleFromMonthText] = useState('');
   const [ruleToMonthText, setRuleToMonthText] = useState('');
   const [ruleExtraAmount, setRuleExtraAmount] = useState(0);
   const [ruleLabel, setRuleLabel] = useState('');
@@ -224,9 +225,11 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
     };
 
     setContributionRules((prev) => [...prev, newRule]);
+    setRuleFromMonthText('');
     setRuleToMonthText('');
     setRuleExtraAmount(0);
     setRuleLabel('');
+    setRuleFormOpen(false);
     setShowTable(true);
     pushToast(
       'success',
@@ -288,6 +291,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
     setRuleMode('extra');
     setRuleFromMonthText(String(month));
     setRuleToMonthText('');
+    setRuleFormOpen(true);
     setShowTable(true);
     ruleBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
@@ -875,10 +879,17 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     <div className="inline-flex rounded-xl border border-app-border bg-app-surface p-0.5 text-[11.5px] font-semibold">
                       <button
                         type="button"
-                        onClick={() => setRuleMode('extra')}
+                        onClick={() => {
+                          if (ruleFormOpen && ruleMode === 'extra') {
+                            setRuleFormOpen(false);
+                          } else {
+                            setRuleMode('extra');
+                            setRuleFormOpen(true);
+                          }
+                        }}
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors',
-                          ruleMode === 'extra'
+                          ruleFormOpen && ruleMode === 'extra'
                             ? 'bg-emerald-600 text-white'
                             : 'text-app-text-muted hover:text-app-text',
                         )}
@@ -888,10 +899,17 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRuleMode('skip')}
+                        onClick={() => {
+                          if (ruleFormOpen && ruleMode === 'skip') {
+                            setRuleFormOpen(false);
+                          } else {
+                            setRuleMode('skip');
+                            setRuleFormOpen(true);
+                          }
+                        }}
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors',
-                          ruleMode === 'skip'
+                          ruleFormOpen && ruleMode === 'skip'
                             ? 'bg-amber-500 text-slate-950'
                             : 'text-app-text-muted hover:text-app-text',
                         )}
@@ -912,6 +930,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     )}
                   </div>
 
+                  {ruleFormOpen && (
                   <form
                     onSubmit={handleAddContributionRule}
                     className="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end"
@@ -994,6 +1013,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                       </button>
                     </div>
                   </form>
+                  )}
 
                   {contributionRules.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
