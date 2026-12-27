@@ -11,6 +11,7 @@ import {
   Plus,
   PauseCircle,
   PlayCircle,
+  PencilLine,
   X,
 } from 'lucide-react';
 import {
@@ -126,7 +127,8 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const [tableViewMode, setTableViewMode] = useState<'all' | 'annual' | 'adjusted'>('all');
   const [contributionRules, setContributionRules] = useState<VariableContributionRule[]>([]);
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
-  const [ruleMode, setRuleMode] = useState<'extra' | 'skip'>('extra');
+  const [ruleMode, setRuleMode] = useState<'override' | 'extra' | 'skip'>('extra');
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [ruleFromMonthText, setRuleFromMonthText] = useState('');
   const [ruleToMonthText, setRuleToMonthText] = useState('');
   const [ruleExtraAmount, setRuleExtraAmount] = useState(0);
@@ -183,7 +185,9 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
     if (!result) return [];
     if (tableViewMode === 'all') return result.schedule;
     if (tableViewMode === 'adjusted') {
-      return result.schedule.filter((r) => r.isSkipped || r.extraContribution > 0);
+      return result.schedule.filter(
+        (r) => r.isSkipped || r.extraContribution > 0 || r.isOverridden,
+      );
     }
     const lastMonth = result.schedule.length;
     return result.schedule.filter(
@@ -192,7 +196,8 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         r.month % 12 === 0 ||
         r.month === lastMonth ||
         r.isSkipped ||
-        r.extraContribution > 0,
+        r.extraContribution > 0 ||
+        r.isOverridden,
     );
   }, [result, tableViewMode]);
 
@@ -215,32 +220,87 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
       return;
     }
 
-    const newRule: VariableContributionRule = {
-      id: createId('rule'),
+    if (ruleMode === 'override' && ruleExtraAmount < 0) {
+      pushToast('error', 'Informe um valor de aporte igual ou maior que zero.');
+      return;
+    }
+
+    const nextRule: VariableContributionRule = {
+      id: editingRuleId ?? createId('rule'),
       fromMonth,
       toMonth,
-      amount: ruleMode === 'extra' ? ruleExtraAmount : 0,
+      amount: ruleMode === 'skip' ? 0 : ruleExtraAmount,
       kind: ruleMode,
       label: ruleLabel.trim() || undefined,
     };
 
-    setContributionRules((prev) => [...prev, newRule]);
+    const wasEditing = Boolean(editingRuleId);
+    setContributionRules((prev) =>
+      wasEditing
+        ? prev.map((r) => (r.id === editingRuleId ? nextRule : r))
+        : [...prev, nextRule],
+    );
+    setEditingRuleId(null);
     setRuleFromMonthText('');
     setRuleToMonthText('');
     setRuleExtraAmount(0);
     setRuleLabel('');
     setRuleFormOpen(false);
     setShowTable(true);
+    const periodText = `M${fromMonth}${toMonth > fromMonth ? `–M${toMonth}` : ''}`;
     pushToast(
       'success',
-      ruleMode === 'extra'
-        ? `Aporte extra adicionado no período M${fromMonth}${toMonth > fromMonth ? `–M${toMonth}` : ''}.`
-        : `Aporte pausado no período M${fromMonth}${toMonth > fromMonth ? `–M${toMonth}` : ''}.`,
+      wasEditing
+        ? `Ajuste atualizado no período ${periodText}.`
+        : ruleMode === 'extra'
+          ? `Aporte extra adicionado no período ${periodText}.`
+          : ruleMode === 'override'
+            ? `Aporte alterado para ${formatBRL(nextRule.amount)} no período ${periodText}.`
+            : `Aporte pausado no período ${periodText}.`,
     );
   };
 
   const handleRemoveContributionRule = (id: string) => {
     setContributionRules((prev) => prev.filter((r) => r.id !== id));
+    if (editingRuleId === id) {
+      setEditingRuleId(null);
+      setRuleFormOpen(false);
+    }
+  };
+
+  const handleEditContributionRule = (rule: VariableContributionRule) => {
+    setEditingRuleId(rule.id ?? null);
+    setRuleMode(rule.kind ?? 'override');
+    setRuleFromMonthText(String(rule.fromMonth));
+    setRuleToMonthText(rule.toMonth > rule.fromMonth ? String(rule.toMonth) : '');
+    setRuleExtraAmount(rule.amount);
+    setRuleLabel(rule.label ?? '');
+    setRuleFormOpen(true);
+    setShowTable(true);
+    ruleBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const handleQuickEditMonth = (month: number, currentContribution: number) => {
+    const singleMonthRules = contributionRules.filter(
+      (r) => r.fromMonth === month && r.toMonth === month && r.id,
+    );
+    const existing =
+      singleMonthRules.find((r) => !r.kind || r.kind === 'override') ??
+      singleMonthRules.find((r) => r.kind === 'extra') ??
+      singleMonthRules.find((r) => r.kind === 'skip');
+    if (existing) {
+      handleEditContributionRule(existing);
+      return;
+    }
+    setEditingRuleId(null);
+    setRuleMode('override');
+    setRuleFromMonthText(String(month));
+    setRuleToMonthText('');
+    setRuleExtraAmount(currentContribution);
+    setRuleLabel('');
+    setRuleFormOpen(true);
+    setShowTable(true);
+    ruleBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
   const handleToggleSkipMonth = (month: number) => {
@@ -288,9 +348,12 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   };
 
   const handleQuickExtraForMonth = (month: number) => {
+    setEditingRuleId(null);
     setRuleMode('extra');
     setRuleFromMonthText(String(month));
     setRuleToMonthText('');
+    setRuleExtraAmount(0);
+    setRuleLabel('');
     setRuleFormOpen(true);
     setShowTable(true);
     ruleBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -876,13 +939,35 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   className="border-t border-app-border bg-app-surface-2/50 px-4 sm:px-5 py-3.5 space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex rounded-xl border border-app-border bg-app-surface p-0.5 text-[11.5px] font-semibold">
+                    <div className="inline-flex flex-wrap rounded-xl border border-app-border bg-app-surface p-0.5 text-[11.5px] font-semibold">
                       <button
                         type="button"
                         onClick={() => {
-                          if (ruleFormOpen && ruleMode === 'extra') {
+                          if (ruleFormOpen && ruleMode === 'override' && !editingRuleId) {
                             setRuleFormOpen(false);
                           } else {
+                            setEditingRuleId(null);
+                            setRuleMode('override');
+                            setRuleFormOpen(true);
+                          }
+                        }}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors',
+                          ruleFormOpen && ruleMode === 'override'
+                            ? 'bg-sky-600 text-white'
+                            : 'text-app-text-muted hover:text-app-text',
+                        )}
+                      >
+                        <PencilLine className="h-3.5 w-3.5" />
+                        Editar aporte
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (ruleFormOpen && ruleMode === 'extra' && !editingRuleId) {
+                            setRuleFormOpen(false);
+                          } else {
+                            setEditingRuleId(null);
                             setRuleMode('extra');
                             setRuleFormOpen(true);
                           }
@@ -900,9 +985,10 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                       <button
                         type="button"
                         onClick={() => {
-                          if (ruleFormOpen && ruleMode === 'skip') {
+                          if (ruleFormOpen && ruleMode === 'skip' && !editingRuleId) {
                             setRuleFormOpen(false);
                           } else {
+                            setEditingRuleId(null);
                             setRuleMode('skip');
                             setRuleFormOpen(true);
                           }
@@ -965,15 +1051,20 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                         className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[12.5px] tabular-nums"
                       />
                     </div>
-                    {ruleMode === 'extra' && (
+                    {(ruleMode === 'extra' || ruleMode === 'override') && (
                       <div className="col-span-2 md:col-span-3">
                         <label className="block text-[11px] font-medium text-app-text-muted mb-1">
-                          Valor adicional
+                          {ruleMode === 'override' ? 'Novo valor do aporte' : 'Valor adicional'}
                         </label>
                         <CurrencyInput value={ruleExtraAmount} onChange={setRuleExtraAmount} />
                       </div>
                     )}
-                    <div className={cn('col-span-2', ruleMode === 'extra' ? 'md:col-span-3' : 'md:col-span-6')}>
+                    <div
+                      className={cn(
+                        'col-span-2',
+                        ruleMode === 'extra' || ruleMode === 'override' ? 'md:col-span-3' : 'md:col-span-6',
+                      )}
+                    >
                       <label className="block text-[11px] font-medium text-app-text-muted mb-1">
                         Motivo (opcional)
                       </label>
@@ -982,9 +1073,11 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                         value={ruleLabel}
                         onChange={(e) => setRuleLabel(e.target.value)}
                         placeholder={
-                          ruleMode === 'extra'
-                            ? 'Ex.: 13º salário, bônus, venda...'
-                            : 'Ex.: Mês apertado, IPVA, viagem...'
+                          ruleMode === 'override'
+                            ? 'Ex.: Ajuste de aporte, promoção...'
+                            : ruleMode === 'extra'
+                              ? 'Ex.: 13º salário, bônus, venda...'
+                              : 'Ex.: Mês apertado, IPVA, viagem...'
                         }
                         className="w-full rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[12.5px]"
                       />
@@ -994,9 +1087,11 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                         type="submit"
                         className={cn(
                           'w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[12px] font-semibold transition-colors whitespace-nowrap',
-                          ruleMode === 'extra'
-                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950',
+                          ruleMode === 'override'
+                            ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                            : ruleMode === 'extra'
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-amber-500 hover:bg-amber-400 text-slate-950',
                         )}
                       >
                         <Save className="h-3.5 w-3.5" />
@@ -1014,6 +1109,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                             ? `M${rule.fromMonth}–M${rule.toMonth}`
                             : `M${rule.fromMonth}`;
                         const isSkip = rule.kind === 'skip';
+                        const isOverride = !rule.kind || rule.kind === 'override';
                         return (
                           <span
                             key={rule.id ?? `${rule.kind}-${rule.fromMonth}-${rule.toMonth}`}
@@ -1021,27 +1117,43 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                               'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium',
                               isSkip
                                 ? 'border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                                : 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+                                : isOverride
+                                  ? 'border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                                  : 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
                             )}
                           >
                             <strong>{periodLabel}</strong>
                             <span>
                               {isSkip
                                 ? 'Sem aporte'
-                                : `+${formatBRL(rule.amount, false)} extra`}
+                                : isOverride
+                                  ? `Aporte ${formatBRL(rule.amount, false)}`
+                                  : `+${formatBRL(rule.amount, false)} extra`}
                             </span>
                             {rule.label && (
                               <span className="opacity-80">· {rule.label}</span>
                             )}
                             {rule.id && (
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveContributionRule(rule.id!)}
-                                aria-label="Remover ajuste"
-                                className="rounded-full p-0.5 hover:bg-black/15"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditContributionRule(rule)}
+                                  aria-label="Editar ajuste"
+                                  title="Editar ajuste"
+                                  className="rounded-full p-0.5 hover:bg-black/15"
+                                >
+                                  <PencilLine className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveContributionRule(rule.id!)}
+                                  aria-label="Remover ajuste"
+                                  title="Remover ajuste"
+                                  className="rounded-full p-0.5 hover:bg-black/15"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </>
                             )}
                           </span>
                         );
@@ -1080,6 +1192,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                               className={cn(
                                 'hover:bg-app-surface-hover/40 transition-colors',
                                 row.isSkipped && 'bg-amber-500/5',
+                                row.isOverridden && 'bg-sky-500/5',
                                 row.extraContribution > 0 && 'bg-emerald-500/5',
                               )}
                             >
@@ -1092,6 +1205,11 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                                   {row.isSkipped && (
                                     <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-600 dark:text-amber-300">
                                       Sem aporte
+                                    </span>
+                                  )}
+                                  {row.isOverridden && !row.isSkipped && (
+                                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-sky-600 dark:text-sky-300">
+                                      Editado
                                     </span>
                                   )}
                                   {row.extraContribution > 0 && (
@@ -1137,6 +1255,15 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                               </td>
                               <td className="px-4 py-2 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickEditMonth(row.month, row.contribution)}
+                                    title="Editar valor do aporte neste mês"
+                                    className="inline-flex items-center gap-1 rounded-md border border-app-border bg-app-surface px-2 py-0.5 text-[10.5px] font-semibold text-app-text-muted hover:border-sky-500/40 hover:text-sky-500 transition-colors"
+                                  >
+                                    <PencilLine className="h-3 w-3" />
+                                    Editar
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => handleToggleSkipMonth(row.month)}

@@ -68,6 +68,7 @@ export interface MonthlySimulationRow {
   contribution: number;
   extraContribution: number;
   isSkipped: boolean;
+  isOverridden: boolean;
   monthlyRatePct: number;
   monthlyYield: number;
   grossBalance: number;
@@ -125,19 +126,26 @@ function resolveContributionForMonth(
   baseAmount: number,
   frequency: ContributionFrequency,
   variableRules?: VariableContributionRule[],
-): { total: Decimal; extra: Decimal; isSkipped: boolean } {
+): { total: Decimal; extra: Decimal; isSkipped: boolean; isOverridden: boolean } {
   const isSkipped = Boolean(
     variableRules?.some((r) => r.kind === 'skip' && month >= r.fromMonth && month <= r.toMonth),
   );
 
   let baseContrib = new Decimal(0);
+  let isOverridden = false;
   if (!isSkipped) {
     let effectiveBase = baseAmount;
     if (variableRules && variableRules.length > 0) {
-      const matched = variableRules.find(
-        (r) => (!r.kind || r.kind === 'override') && month >= r.fromMonth && month <= r.toMonth,
-      );
-      if (matched) effectiveBase = matched.amount;
+      let matched: VariableContributionRule | undefined;
+      for (const r of variableRules) {
+        if ((!r.kind || r.kind === 'override') && month >= r.fromMonth && month <= r.toMonth) {
+          matched = r;
+        }
+      }
+      if (matched) {
+        effectiveBase = Math.max(0, matched.amount);
+        isOverridden = true;
+      }
     }
     if (effectiveBase > 0) {
       switch (frequency) {
@@ -173,6 +181,7 @@ function resolveContributionForMonth(
     total: baseContrib.plus(extra),
     extra,
     isSkipped,
+    isOverridden,
   };
 }
 
@@ -280,6 +289,7 @@ function simulateTrajectory(
       contribution: roundMoney(contrib),
       extraContribution: roundMoney(resolvedContrib.extra),
       isSkipped: resolvedContrib.isSkipped,
+      isOverridden: resolvedContrib.isOverridden,
       monthlyRatePct: mRate.times(100).toDecimalPlaces(4).toNumber(),
       monthlyYield: roundMoney(yieldVal),
       grossBalance: roundMoney(balance),

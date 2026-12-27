@@ -192,4 +192,42 @@ describe('engine/simulator', () => {
     });
     expect(combined.totalInvested).toBe(1000 + 10 * 500 + 5000);
   });
+
+  it('suporta edição (override) de aporte em mês específico e prevalece a regra mais recente', () => {
+    const baseInput = {
+      mode: 'future_value' as const,
+      initialCapital: 1000,
+      contributionAmount: 500,
+      contributionFrequency: 'monthly' as const,
+      contributionTiming: 'end' as const,
+      rateValue: 0.01,
+      rateUnit: 'monthly' as const,
+      termValue: 6,
+      termUnit: 'months' as const,
+      annualInflation: 0.045,
+      incomeTaxMode: 'exempt' as const,
+    };
+
+    const edited = runInvestmentSimulation({
+      ...baseInput,
+      variableContributions: [
+        { fromMonth: 2, toMonth: 2, amount: 1200, kind: 'override' },
+        { fromMonth: 4, toMonth: 4, amount: 0, kind: 'override' },
+        // Regra mais recente para M2 deve sobrescrever a anterior
+        { fromMonth: 2, toMonth: 2, amount: 800, kind: 'override' },
+      ],
+    });
+
+    const m1 = edited.schedule.find((r) => r.month === 1)!;
+    const m2 = edited.schedule.find((r) => r.month === 2)!;
+    const m4 = edited.schedule.find((r) => r.month === 4)!;
+
+    expect(m1.isOverridden).toBe(false);
+    expect(m1.contribution).toBe(500);
+    expect(m2.isOverridden).toBe(true);
+    expect(m2.contribution).toBe(800);
+    expect(m4.isOverridden).toBe(true);
+    expect(m4.contribution).toBe(0);
+    expect(edited.totalInvested).toBe(1000 + 4 * 500 + 800 + 0);
+  });
 });
