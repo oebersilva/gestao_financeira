@@ -352,6 +352,7 @@ export function TransactionFormModal({
         recurrenceId: linkedRecurrenceId,
         debtInstallmentId: editingTx?.debtInstallmentId,
         importHash: editingTx?.importHash,
+        tags: editingTx?.tags,
         createdAt: editingTx?.createdAt ?? now,
         updatedAt: now,
       });

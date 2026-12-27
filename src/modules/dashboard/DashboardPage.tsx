@@ -67,7 +67,12 @@ function ChartTooltipBRL({
   label,
 }: {
   active?: boolean;
-  payload?: Array<{ name: string; value: number; color: string }>;
+  payload?: Array<{
+    name: string;
+    value: number;
+    color?: string;
+    payload?: { color?: string };
+  }>;
   label?: string;
 }) {
   if (!active || !payload || payload.length === 0) return null;
@@ -80,7 +85,7 @@ function ChartTooltipBRL({
             <span className="flex items-center gap-1.5 text-app-text-muted">
               <span
                 className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: entry.color }}
+                style={{ backgroundColor: entry.payload?.color ?? entry.color ?? '#10B981' }}
               />
               {entry.name}
             </span>
@@ -595,7 +600,7 @@ export function DashboardPage() {
         <Card>
           <CardHeader
             title="Receitas vs. Despesas"
-            subtitle="Receita líquida disponível comparada às despesas totais (sem transferências próprias)"
+            subtitle="Receita líquida comparada às despesas em conta e no cartão de crédito (sem duplicar pagamento de fatura)"
           />
           <div className="h-[260px] px-3 pb-4">
             <ResponsiveContainer width="100%" height="100%">
@@ -606,7 +611,8 @@ export function DashboardPage() {
                 <Tooltip content={<ChartTooltipBRL />} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Bar dataKey="netIncome" name="Receita líquida" fill="#10B981" radius={[5, 5, 0, 0]} />
-                <Bar dataKey="totalExpenses" name="Despesas" fill="#F43F5E" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="nonCardExpenses" name="Despesas (conta/PIX)" stackId="expenses" fill="#F43F5E" radius={[0, 0, 0, 0]} />
+                <Bar dataKey="cardExpenses" name="Cartão de crédito" stackId="expenses" fill="#F59E0B" radius={[5, 5, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -649,7 +655,7 @@ export function DashboardPage() {
         <Card>
           <CardHeader
             title="Evolução das Dívidas"
-            subtitle="Redução progressiva do saldo devedor ao longo dos meses"
+            subtitle="Saldo devedor de empréstimos e faturas de cartão em aberto ao longo dos meses"
           />
           <div className="h-[260px] px-3 pb-4">
             <ResponsiveContainer width="100%" height="100%">
@@ -664,6 +670,7 @@ export function DashboardPage() {
                 <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 11 }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fill: axisColor, fontSize: 11 }} tickFormatter={(v) => formatCompactBRL(v)} axisLine={false} tickLine={false} width={66} />
                 <Tooltip content={<ChartTooltipBRL />} />
+                <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Area
                   type="monotone"
                   dataKey="totalDebtBalance"
@@ -672,6 +679,16 @@ export function DashboardPage() {
                   strokeWidth={2.2}
                   dot={{ r: 3.5 }}
                   fill="url(#debtGrad)"
+                />
+                <Area
+                  type="monotone"
+                  dataKey="openCardInvoices"
+                  name="Faturas em aberto"
+                  stroke="#F59E0B"
+                  strokeWidth={2}
+                  dot={{ r: 3 }}
+                  fill="#F59E0B"
+                  fillOpacity={0.18}
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -682,7 +699,7 @@ export function DashboardPage() {
         <Card>
           <CardHeader
             title="Distribuição dos Gastos"
-            subtitle="Participação de cada categoria nas despesas realizadas do período"
+            subtitle="Participação de cada categoria nas despesas do período (incluindo cartão de crédito)"
           />
           {expenseDist.length === 0 ? (
             <div className="h-[260px] flex flex-col items-center justify-center gap-2 text-center text-[12.5px] text-app-text-subtle px-5 pb-4">
@@ -720,15 +737,7 @@ export function DashboardPage() {
                         <Cell key={entry.categoryId} fill={entry.color} />
                       ))}
                     </Pie>
-                    <Tooltip
-                      formatter={(val: number) => formatBRL(val)}
-                      contentStyle={{
-                        backgroundColor: theme === 'dark' ? '#11192a' : '#ffffff',
-                        borderColor: theme === 'dark' ? '#1e293b' : '#e2e8f0',
-                        borderRadius: '12px',
-                        fontSize: '12px',
-                      }}
-                    />
+                    <Tooltip content={<ChartTooltipBRL />} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>

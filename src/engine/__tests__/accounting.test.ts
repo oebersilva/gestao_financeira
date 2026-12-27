@@ -11,6 +11,8 @@ import {
   computeSustainablePassiveIncome,
   computeWealthBuckets,
   getCurrentMonth,
+  getMonthDateRange,
+  shiftMonth,
 } from '@/engine/accounting';
 
 const ts = '2026-01-01T00:00:00.000Z';
@@ -494,5 +496,132 @@ describe('engine/accounting', () => {
     const dist = buildExpenseDistribution(data.transactions, data.categories, range);
     expect(dist.find((d) => d.categoryId === 'cat-exp-other')?.amount).toBe(2951);
     expect(dist.find((d) => d.categoryId === 'cat-exp-utilities')?.amount).toBeCloseTo(176.05, 2);
+  });
+
+  it('inclui faturas abertas (mês seguinte sem tag e mês anterior em aberto) no mês atual sem duplicar no histórico multi-mês', () => {
+    const currentMonth = getCurrentMonth();
+    const prevMonth = shiftMonth(currentMonth, -1);
+    const nextMonth = shiftMonth(currentMonth, 1);
+    const twoMonthsAgo = shiftMonth(currentMonth, -2);
+
+    const data = makeBaseData({
+      creditCards: [
+        {
+          id: 'card-itau',
+          name: 'Cartão Itaú',
+          paymentAccountId: 'acc-op',
+          limitAmount: 10000,
+          closingDay: 15,
+          dueDay: 25,
+          color: '#F59E0B',
+          archived: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+      transactions: [
+        {
+          id: 'tx-pix-cur',
+          description: 'Internet',
+          type: 'expense',
+          status: 'paid',
+          amount: 100,
+          date: `${currentMonth}-05`,
+          accountId: 'acc-op',
+          categoryId: 'cat-exp-utilities',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        // Fatura aberta do ciclo seguinte SEM tag fatura_resumida e com createdAt antigo
+        {
+          id: 'tx-next-open',
+          description: 'Compra próxima fatura',
+          type: 'expense',
+          status: 'paid',
+          amount: 800,
+          date: `${nextMonth}-01`,
+          creditCardId: 'card-itau',
+          invoiceMonth: nextMonth,
+          accountId: 'acc-op',
+          categoryId: 'cat-exp-food',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: ts,
+        },
+        // Fatura aberta não paga do mês anterior
+        {
+          id: 'tx-prev-open',
+          description: 'Fatura anterior aberta',
+          type: 'expense',
+          status: 'paid',
+          amount: 450,
+          date: `${prevMonth}-10`,
+          creditCardId: 'card-itau',
+          invoiceMonth: prevMonth,
+          accountId: 'acc-op',
+          categoryId: 'cat-exp-leisure',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        // Fatura antiga JÁ paga: não pode entrar no mês atual
+        {
+          id: 'tx-old-paid-exp',
+          description: 'Fatura antiga paga',
+          type: 'expense',
+          status: 'paid',
+          amount: 999,
+          date: `${twoMonthsAgo}-10`,
+          creditCardId: 'card-itau',
+          invoiceMonth: twoMonthsAgo,
+          accountId: 'acc-op',
+          categoryId: 'cat-exp-health',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'tx-old-paid-pay',
+          description: 'Pagamento fatura antiga',
+          type: 'card_payment',
+          status: 'paid',
+          amount: 999,
+          date: `${twoMonthsAgo}-25`,
+          creditCardId: 'card-itau',
+          invoiceMonth: twoMonthsAgo,
+          accountId: 'acc-op',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ],
+    });
+
+    const curRange = getMonthDateRange(currentMonth);
+    const metrics = computeDashboardMetrics(data, curRange);
+    expect(metrics.monthlyCardExpenses).toBe(1250); // 800 + 450 (sem os 999 já pagos)
+    expect(metrics.monthlyExpenses).toBe(1350); // 100 + 1250
+
+    const dist = buildExpenseDistribution(data.transactions, data.categories, curRange);
+    expect(dist.find((d) => d.categoryId === 'cat-exp-food')?.amount).toBe(800);
+    expect(dist.find((d) => d.categoryId === 'cat-exp-leisure')?.amount).toBe(450);
+    expect(dist.find((d) => d.categoryId === 'cat-exp-health')).toBeUndefined();
+
+    // Série de mês único (filtro "Mês") bate com o KPI e a Pizza
+    const singleSeries = buildHistoricalSeries(data, curRange);
+    expect(singleSeries).toHaveLength(1);
+    expect(singleSeries[0].cardExpenses).toBe(1250);
+    expect(singleSeries[0].nonCardExpenses).toBe(100);
+    expect(singleSeries[0].totalExpenses).toBe(1350);
+    expect(singleSeries[0].openCardInvoices).toBe(1250);
+
+    // Série multi-mês (ex.: trimestre) NÃO duplica a fatura aberta do mês anterior
+    const multiSeries = buildHistoricalSeries(data, {
+      startDate: `${prevMonth}-01`,
+      endDate: curRange.endDate,
+    });
+    const prevPoint = multiSeries.find((p) => p.month === prevMonth)!;
+    const curPoint = multiSeries.find((p) => p.month === currentMonth)!;
+    expect(prevPoint.cardExpenses).toBe(450);
+    expect(prevPoint.openCardInvoices).toBe(0);
+    expect(curPoint.cardExpenses).toBe(800);
+    expect(curPoint.nonCardExpenses).toBe(100);
+    expect(curPoint.openCardInvoices).toBe(1250);
   });
 });

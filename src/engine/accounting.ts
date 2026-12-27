@@ -77,21 +77,68 @@ function isInRange(date: string, range: DateRange): boolean {
   return date >= range.startDate && date <= range.endDate;
 }
 
-function isCardExpenseInRange(tx: Transaction, range: DateRange): boolean {
+function computeOpenCardInvoiceKeys(transactions: ReadonlyArray<Transaction>): Set<string> {
+  const expensesByKey = new Map<string, Decimal>();
+  const paymentsByKey = new Map<string, Decimal>();
+
+  for (const tx of transactions) {
+    if (tx.status === 'cancelled' || !tx.creditCardId) continue;
+    const month = tx.invoiceMonth ?? tx.competenceMonth ?? monthOfDate(tx.date);
+    const key = `${tx.creditCardId}::${month}`;
+    if (tx.type === 'expense') {
+      expensesByKey.set(key, addMoney(expensesByKey.get(key) ?? 0, tx.amount));
+    } else if (tx.type === 'card_payment' && tx.status === 'paid') {
+      paymentsByKey.set(key, addMoney(paymentsByKey.get(key) ?? 0, tx.amount));
+    }
+  }
+
+  const openKeys = new Set<string>();
+  for (const [key, exp] of expensesByKey.entries()) {
+    const paid = paymentsByKey.get(key) ?? new Decimal(0);
+    if (subMoney(exp, paid).gt(0.01)) {
+      openKeys.add(key);
+    }
+  }
+  return openKeys;
+}
+
+function isCardExpenseInRange(
+  tx: Transaction,
+  range: DateRange,
+  openInvoiceKeys?: ReadonlySet<string>,
+  includeAllOpenInCurrentMonth = false,
+): boolean {
   if (isInRange(tx.date, range)) return true;
   const startMonth = monthOfDate(range.startDate);
   const endMonth = monthOfDate(range.endDate);
-  if (tx.invoiceMonth && tx.invoiceMonth >= startMonth && tx.invoiceMonth <= endMonth) {
+  const effInvoiceMonth = tx.invoiceMonth ?? tx.competenceMonth;
+  if (effInvoiceMonth && effInvoiceMonth >= startMonth && effInvoiceMonth <= endMonth) {
     return true;
   }
-  // Fatura resumida do mês seguinte já lançada no mês atual entra na visão do mês atual
-  if (
-    tx.tags?.includes('fatura_resumida') &&
-    endMonth === getCurrentMonth() &&
-    tx.invoiceMonth === shiftMonth(endMonth, 1) &&
-    tx.createdAt?.slice(0, 7) === endMonth
-  ) {
-    return true;
+
+  if (endMonth === getCurrentMonth() && tx.creditCardId) {
+    const key = `${tx.creditCardId}::${effInvoiceMonth ?? monthOfDate(tx.date)}`;
+    const isOpen = openInvoiceKeys ? openInvoiceKeys.has(key) : true;
+    if (isOpen) {
+      // Fatura aberta do próximo ciclo (mês seguinte) entra na visão do mês atual
+      if (effInvoiceMonth === shiftMonth(endMonth, 1)) {
+        return true;
+      }
+      // Fatura resumida futura já lançada manualmente
+      if (
+        effInvoiceMonth &&
+        effInvoiceMonth > endMonth &&
+        (tx.tags?.includes('fatura_resumida') ||
+          tx.id.startsWith('tx-card-summary-') ||
+          tx.description.toLowerCase().includes('fatura'))
+      ) {
+        return true;
+      }
+      // Na visão consolidada do mês atual, inclui qualquer fatura em aberto (ex.: mês anterior não pago)
+      if (includeAllOpenInCurrentMonth) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -228,10 +275,15 @@ export function computePeriodIncomeExpense(
   transactions: ReadonlyArray<Transaction>,
   categories: ReadonlyArray<Category>,
   range: DateRange,
-  options?: { includePending?: boolean },
+  options?: { includePending?: boolean; includeAllOpenCardInvoices?: boolean },
 ): PeriodIncomeExpenseSummary {
   const categoryMap = new Map(categories.map((c) => [c.id, c]));
   const includePending = options?.includePending ?? false;
+  const openInvoiceKeys = computeOpenCardInvoiceKeys(transactions);
+  const includeAllOpen =
+    options?.includeAllOpenCardInvoices ??
+    (monthOfDate(range.startDate) === monthOfDate(range.endDate) &&
+      monthOfDate(range.endDate) === getCurrentMonth());
 
   let grossIncome = new Decimal(0);
   let incomeTaxes = new Decimal(0);
@@ -262,7 +314,7 @@ export function computePeriodIncomeExpense(
 
     const isCardExpense = tx.type === 'expense' && Boolean(tx.creditCardId);
     if (isCardExpense) {
-      if (!isCardExpenseInRange(tx, range)) continue;
+      if (!isCardExpenseInRange(tx, range, openInvoiceKeys, includeAllOpen)) continue;
     } else {
       if (!isInRange(tx.date, range)) continue;
     }
@@ -578,13 +630,17 @@ export function computeDashboardMetrics(
   const activeExpenseMonths = new Set<string>();
   const rangeStartMonth = monthOfDate(range.startDate);
   const rangeEndMonth = monthOfDate(range.endDate);
+  const openInvoiceKeys = computeOpenCardInvoiceKeys(data.transactions);
+  const includeAllOpen =
+    rangeStartMonth === rangeEndMonth && rangeEndMonth === getCurrentMonth();
   for (const tx of data.transactions) {
     if (tx.status === 'cancelled' || tx.type !== 'expense') continue;
     if (tx.creditCardId) {
-      if (!isCardExpenseInRange(tx, range)) continue;
+      if (!isCardExpenseInRange(tx, range, openInvoiceKeys, includeAllOpen)) continue;
+      const effInvoiceMonth = tx.invoiceMonth ?? tx.competenceMonth;
       const cardMonth =
-        tx.invoiceMonth && tx.invoiceMonth >= rangeStartMonth && tx.invoiceMonth <= rangeEndMonth
-          ? tx.invoiceMonth
+        effInvoiceMonth && effInvoiceMonth >= rangeStartMonth && effInvoiceMonth <= rangeEndMonth
+          ? effInvoiceMonth
           : rangeEndMonth;
       activeExpenseMonths.add(cardMonth);
       continue;
@@ -659,10 +715,13 @@ export interface MonthlyChartPoint {
   label: string; // ex.: dez/26
   netIncome: number;
   grossIncome: number;
+  cardExpenses: number;
+  nonCardExpenses: number;
   totalExpenses: number;
   essentialExpenses: number;
   netWorth: number;
   totalDebtBalance: number;
+  openCardInvoices: number;
   emergencyReserveTotal: number;
   retirementInvestedTotal: number;
   goalInvestedTotal: number;
@@ -710,25 +769,39 @@ export function buildHistoricalSeries(
 
   const sortedMonths = [...monthsSet].sort((a, b) => a.localeCompare(b));
   const currentMonth = getCurrentMonth();
+  const isSingleCurrentMonth = sortedMonths.length === 1 && sortedMonths[0] === currentMonth;
   const points: MonthlyChartPoint[] = [];
 
   for (const month of sortedMonths) {
     const snap = snapshotMap.get(month);
     const mRange = getMonthDateRange(month);
-    const txSummary = computePeriodIncomeExpense(data.transactions, data.categories, mRange);
+    const txSummary = computePeriodIncomeExpense(data.transactions, data.categories, mRange, {
+      includeAllOpenCardInvoices: isSingleCurrentMonth,
+    });
     const hasTxActivity =
       txSummary.netIncome > 0 || txSummary.totalExpenses > 0 || txSummary.passiveIncome > 0;
+    const openCardInvoicesForMonth =
+      month === currentMonth
+        ? computeTotalOpenCardLiability(data.creditCards, data.transactions)
+        : 0;
 
     if (snap && snap.isManualOverride) {
+      const cardExpenses = hasTxActivity ? txSummary.cardExpenses : 0;
+      const nonCardExpenses = roundMoney(
+        Decimal.max(0, subMoney(snap.totalExpenses, cardExpenses)),
+      );
       points.push({
         month,
         label: formatMonthLabel(month),
         netIncome: snap.netIncome,
         grossIncome: snap.grossIncome,
+        cardExpenses,
+        nonCardExpenses,
         totalExpenses: snap.totalExpenses,
         essentialExpenses: snap.essentialExpenses,
         netWorth: snap.netWorth,
         totalDebtBalance: snap.totalDebtBalance,
+        openCardInvoices: openCardInvoicesForMonth,
         emergencyReserveTotal: snap.emergencyReserveTotal,
         retirementInvestedTotal: snap.retirementInvestedTotal,
         goalInvestedTotal: snap.goalInvestedTotal,
@@ -737,15 +810,21 @@ export function buildHistoricalSeries(
         sustainablePassiveIncome: snap.sustainablePassiveIncome,
       });
     } else if (snap && month < currentMonth) {
+      const totalExpenses = hasTxActivity ? txSummary.totalExpenses : snap.totalExpenses;
+      const cardExpenses = hasTxActivity ? txSummary.cardExpenses : 0;
+      const nonCardExpenses = roundMoney(Decimal.max(0, subMoney(totalExpenses, cardExpenses)));
       points.push({
         month,
         label: formatMonthLabel(month),
         netIncome: hasTxActivity ? txSummary.netIncome : snap.netIncome,
         grossIncome: hasTxActivity ? txSummary.grossIncome : snap.grossIncome,
-        totalExpenses: hasTxActivity ? txSummary.totalExpenses : snap.totalExpenses,
+        cardExpenses,
+        nonCardExpenses,
+        totalExpenses,
         essentialExpenses: hasTxActivity ? txSummary.essentialExpenses : snap.essentialExpenses,
         netWorth: snap.netWorth,
         totalDebtBalance: snap.totalDebtBalance,
+        openCardInvoices: 0,
         emergencyReserveTotal: snap.emergencyReserveTotal,
         retirementInvestedTotal: snap.retirementInvestedTotal,
         goalInvestedTotal: snap.goalInvestedTotal,
@@ -762,25 +841,27 @@ export function buildHistoricalSeries(
               sumMoney(data.debts.filter((d) => d.status === 'active').map((d) => d.currentBalance)),
             )
           : snap?.totalDebtBalance ?? 0;
-      const openCardInvoices =
-        month === currentMonth
-          ? computeTotalOpenCardLiability(data.creditCards, data.transactions)
-          : 0;
       const netWorth = roundMoney(
         subMoney(
           subMoney(addMoney(buckets.operationalBalance, buckets.investedTotal), debts),
-          openCardInvoices,
+          openCardInvoicesForMonth,
         ),
+      );
+      const nonCardExpenses = roundMoney(
+        Decimal.max(0, subMoney(txSummary.totalExpenses, txSummary.cardExpenses)),
       );
       points.push({
         month,
         label: formatMonthLabel(month),
         netIncome: txSummary.netIncome,
         grossIncome: txSummary.grossIncome,
+        cardExpenses: txSummary.cardExpenses,
+        nonCardExpenses,
         totalExpenses: txSummary.totalExpenses,
         essentialExpenses: txSummary.essentialExpenses,
         netWorth,
         totalDebtBalance: debts,
+        openCardInvoices: openCardInvoicesForMonth,
         emergencyReserveTotal: buckets.emergencyReserveTotal,
         retirementInvestedTotal: buckets.retirementInvestedTotal,
         goalInvestedTotal: buckets.goalInvestedTotal,
@@ -803,8 +884,13 @@ export function buildExpenseDistribution(
   transactions: ReadonlyArray<Transaction>,
   categories: ReadonlyArray<Category>,
   range: DateRange,
+  options?: { includeAllOpenCardInvoices?: boolean },
 ): ExpenseDistributionItem[] {
   const categoryMap = new Map(categories.map((c) => [c.id, c]));
+  const openInvoiceKeys = computeOpenCardInvoiceKeys(transactions);
+  const includeAllOpen =
+    options?.includeAllOpenCardInvoices ??
+    (monthOfDate(range.endDate) === getCurrentMonth());
   const totals = new Map<string, Decimal>();
   let grandTotal = new Decimal(0);
 
@@ -812,7 +898,7 @@ export function buildExpenseDistribution(
     if (tx.status === 'cancelled' || tx.type !== 'expense') continue;
     const isCardExpense = Boolean(tx.creditCardId);
     if (isCardExpense) {
-      if (!isCardExpenseInRange(tx, range)) continue;
+      if (!isCardExpenseInRange(tx, range, openInvoiceKeys, includeAllOpen)) continue;
     } else {
       if (tx.status !== 'paid' || !isInRange(tx.date, range)) continue;
     }

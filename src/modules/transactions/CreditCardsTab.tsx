@@ -90,7 +90,13 @@ export function CreditCardsTab() {
       return;
     }
     const txId = `tx-card-summary-${card.id}-${invoiceMonth}`;
-    const existing = data.transactions.find((t) => t.id === txId);
+    const existing = data.transactions.find(
+      (t) =>
+        t.id === txId ||
+        (t.creditCardId === card.id &&
+          t.invoiceMonth === invoiceMonth &&
+          t.tags?.includes('fatura_resumida')),
+    );
     const now = new Date().toISOString();
     const safeDay = Math.min(Math.max(1, card.closingDay - 1), 28);
     const txDate =
@@ -99,7 +105,7 @@ export function CreditCardsTab() {
         : `${invoiceMonth}-${String(safeDay).padStart(2, '0')}`;
 
     await saveTransaction({
-      id: txId,
+      id: existing?.id ?? txId,
       description: `Fatura resumida — ${card.name} (${formatMonthLabel(invoiceMonth)})`,
       type: 'expense',
       status: 'paid',
@@ -172,7 +178,13 @@ export function CreditCardsTab() {
             );
             const paymentAcc = accountMap.get(card.paymentAccountId);
             const summaryTxId = `tx-card-summary-${card.id}-${invoiceMonth}`;
-            const existingSummaryTx = summary.transactions.find((t) => t.id === summaryTxId);
+            const existingSummaryTx = summary.transactions.find(
+              (t) =>
+                t.id === summaryTxId ||
+                (t.creditCardId === card.id &&
+                  t.invoiceMonth === invoiceMonth &&
+                  t.tags?.includes('fatura_resumida')),
+            );
             const isEditingSummary = summaryCardId === card.id;
 
             return (
