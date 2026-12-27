@@ -98,12 +98,11 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const [targetWithdrawalText, setTargetWithdrawalText] = useState('0,8');
 
   // Fase de resgates (pós-acumulação)
-  const [withdrawalBaseMode, setWithdrawalBaseMode] = useState<'net_fv' | 'real_fv' | 'custom'>('net_fv');
+  const [withdrawalBaseMode, setWithdrawalBaseMode] = useState<'gross_fv' | 'custom'>('gross_fv');
   const [customWithdrawalCapital, setCustomWithdrawalCapital] = useState(500000);
   const [withdrawalInputMode, setWithdrawalInputMode] = useState<'percent' | 'fixed'>('percent');
   const [selectedWithdrawalText, setSelectedWithdrawalText] = useState('0,5');
   const [customFixedWithdrawal, setCustomFixedWithdrawal] = useState(3000);
-  const [adjustWithdrawalInflation, setAdjustWithdrawalInflation] = useState(true);
 
   const ratePct = parseDecimalInput(rateText);
   const termValue = Math.max(0, parseDecimalInput(termText));
@@ -118,9 +117,9 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
     [targetMode, desiredMonthlyIncome, targetWithdrawalPct, targetFV],
   );
 
-  // Defaults internos de projeção (inflação do perfil, IR regressivo BR e taxa zero)
-  const inflationPct = Number((data.settings.expectedAnnualInflation * 100).toFixed(2));
-  const taxMode = 'regressive_br' as const;
+  // Simulação direta: sem correção de inflação, sem IR e sem taxa de administração
+  const inflationPct = 0;
+  const taxMode = 'exempt' as const;
   const adminFeePct = 0;
   const [scenarioName, setScenarioName] = useState('');
   const [showTable, setShowTable] = useState(true);
@@ -362,8 +361,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
   const withdrawalBaseCapital = useMemo(() => {
     if (withdrawalBaseMode === 'custom') return customWithdrawalCapital;
     if (!result) return customWithdrawalCapital;
-    if (withdrawalBaseMode === 'real_fv') return result.realNetFutureValue;
-    return mode === 'future_value' ? result.netFutureValue : Math.max(result.netFutureValue, effectiveTargetFV);
+    return mode === 'future_value' ? result.grossFutureValue : Math.max(result.grossFutureValue, effectiveTargetFV);
   }, [withdrawalBaseMode, customWithdrawalCapital, result, mode, effectiveTargetFV]);
 
   const annualReturnForWithdrawal = result
@@ -377,10 +375,10 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
       buildWithdrawalComparisonTable(
         withdrawalBaseCapital,
         annualReturnForWithdrawal,
-        inflationPct / 100,
+        0,
         WITHDRAWAL_PRESET_RATES,
       ),
-    [withdrawalBaseCapital, annualReturnForWithdrawal, inflationPct],
+    [withdrawalBaseCapital, annualReturnForWithdrawal],
   );
 
   const selectedWithdrawalAnalysis = useMemo(
@@ -390,8 +388,8 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         monthlyWithdrawalPct: withdrawalInputMode === 'percent' ? selectedWithdrawalPct : undefined,
         fixedMonthlyWithdrawal: withdrawalInputMode === 'fixed' ? customFixedWithdrawal : undefined,
         annualReturnRate: annualReturnForWithdrawal,
-        annualInflation: inflationPct / 100,
-        adjustForInflation: adjustWithdrawalInflation,
+        annualInflation: 0,
+        adjustForInflation: false,
       }),
     [
       withdrawalBaseCapital,
@@ -399,8 +397,6 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
       selectedWithdrawalPct,
       customFixedWithdrawal,
       annualReturnForWithdrawal,
-      inflationPct,
-      adjustWithdrawalInflation,
     ],
   );
 
@@ -441,7 +437,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
         effectiveAnnualRatePct: result.effectiveAnnualRatePct,
         series: result.schedule
           .filter((r, i, arr) => i === arr.length - 1 || r.month % Math.max(1, Math.floor(arr.length / 24)) === 0)
-          .map((r) => ({ month: r.month, balance: r.netBalance })),
+          .map((r) => ({ month: r.month, balance: r.grossBalance })),
       },
       isBaseline: savedScenarios.length === 0,
       createdAt: now,
@@ -771,7 +767,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
       {/* Results */}
       {result && (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <KpiCard
               label={
                 mode === 'required_contribution'
@@ -780,7 +776,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     ? 'Tempo Estimado'
                     : mode === 'required_rate'
                       ? 'Taxa Mensal Necessária'
-                      : 'Patrimônio Líquido Estimado'
+                      : 'Patrimônio Final'
               }
               value={
                 mode === 'required_contribution'
@@ -789,12 +785,12 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     ? `${result.months} meses (${(result.months / 12).toFixed(1)} anos)`
                     : mode === 'required_rate'
                       ? `${formatPercent(result.effectiveMonthlyRatePct, 2)} a.m.`
-                      : formatBRL(result.netFutureValue)
+                      : formatBRL(result.grossFutureValue)
               }
               subtitle={
                 mode === 'required_rate'
                   ? `Equivale a ${formatPercent(result.effectiveAnnualRatePct, 2)} a.a.`
-                  : `Bruto: ${formatBRL(result.grossFutureValue, false)} · IR: ${formatBRL(result.estimatedTax, false)}`
+                  : 'Juros compostos sem descontos'
               }
               icon={Calculator}
               tone="positive"
@@ -809,16 +805,9 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
             <KpiCard
               label="Rendimentos Acumulados"
               value={formatBRL(result.grossYield)}
-              subtitle={`Rentab. nominal: +${formatPercent(result.nominalReturnPct, 1)}`}
+              subtitle={`Rentabilidade: +${formatPercent(result.nominalReturnPct, 1)}`}
               icon={Calculator}
               tone={result.grossYield >= 0 ? 'positive' : 'negative'}
-            />
-            <KpiCard
-              label="Poder de Compra Hoje"
-              value={formatBRL(result.realNetFutureValue)}
-              subtitle={`Real (após inflação): +${formatPercent(result.realReturnPct, 1)}`}
-              icon={Calculator}
-              tone="accent"
             />
           </div>
 
@@ -832,7 +821,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
           <Card>
             <CardHeader
               title="Evolução patrimonial simulada"
-              subtitle="Compare o total aportado, saldo líquido, poder de compra hoje e os juros gerados mês a mês (eixo direito)."
+              subtitle="Compare o total aportado, o saldo acumulado e os juros gerados mês a mês (eixo direito)."
             />
             <div className="h-[290px] px-3 pb-4">
               <ResponsiveContainer width="100%" height="100%">
@@ -873,8 +862,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                     }}
                   />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
-                  <Area yAxisId="wealth" type="monotone" dataKey="netBalance" name="Saldo líquido" stroke="#10B981" fill="#10B981" fillOpacity={0.25} />
-                  <Area yAxisId="wealth" type="monotone" dataKey="realBalance" name="Poder de compra hoje" stroke="#38BDF8" fill="#38BDF8" fillOpacity={0.18} />
+                  <Area yAxisId="wealth" type="monotone" dataKey="grossBalance" name="Saldo acumulado" stroke="#10B981" fill="#10B981" fillOpacity={0.25} />
                   <Area yAxisId="wealth" type="monotone" dataKey="totalInvested" name="Total aportado" stroke="#94a3b8" fill="#94a3b8" fillOpacity={0.12} />
                   <Line yAxisId="yield" type="monotone" dataKey="monthlyYield" name="Juros gerados no mês" stroke="#F59E0B" strokeWidth={2.2} dot={false} activeDot={{ r: 4 }} />
                 </ComposedChart>
@@ -1178,8 +1166,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                           <th className="px-4 py-2.5 text-right">Juros no mês</th>
                           <th className="px-4 py-2.5 text-right">Juros acumulados</th>
                           <th className="px-4 py-2.5 text-right">Total aportado</th>
-                          <th className="px-4 py-2.5 text-right">Saldo líquido</th>
-                          <th className="px-4 py-2.5 text-right">Poder de compra</th>
+                          <th className="px-4 py-2.5 text-right">Saldo acumulado</th>
                           <th className="px-4 py-2.5 text-right">Ações</th>
                         </tr>
                       </thead>
@@ -1248,10 +1235,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                                 {formatBRL(row.totalInvested)}
                               </td>
                               <td className="px-4 py-2 text-right font-semibold whitespace-nowrap">
-                                {formatBRL(row.netBalance)}
-                              </td>
-                              <td className="px-4 py-2 text-right text-sky-500 whitespace-nowrap">
-                                {formatBRL(row.realBalance)}
+                                {formatBRL(row.grossBalance)}
                               </td>
                               <td className="px-4 py-2 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1">
@@ -1327,11 +1311,10 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   e veja se o dinheiro dura para sempre ou por quantos anos.
                 </p>
               </div>
-              <div className="grid grid-cols-3 rounded-xl border border-app-border bg-app-surface-2 p-0.5 text-[11px] sm:text-[11.5px] font-semibold">
+              <div className="grid grid-cols-2 rounded-xl border border-app-border bg-app-surface-2 p-0.5 text-[11px] sm:text-[11.5px] font-semibold">
                 {(
                   [
-                    { id: 'net_fv', label: 'Futuro' },
-                    { id: 'real_fv', label: 'Valor hoje' },
+                    { id: 'gross_fv', label: 'Valor futuro' },
                     { id: 'custom', label: 'Outro valor' },
                   ] as const
                 ).map((b) => (
@@ -1374,11 +1357,9 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                 const statusLabel =
                   withdrawalBaseCapital <= 0
                     ? '—'
-                    : row.preservesPurchasingPower
-                      ? 'Perpétuo real'
-                      : row.isPerpetual
-                        ? 'Perpétuo'
-                        : `${row.yearsUntilDepletion} anos`;
+                    : row.isPerpetual
+                      ? 'Perpétuo'
+                      : `${row.yearsUntilDepletion} anos`;
                 return (
                   <button
                     key={`wd-preset-${presetPct}`}
@@ -1405,11 +1386,9 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                         'text-[10px] font-semibold',
                         withdrawalBaseCapital <= 0
                           ? 'text-app-text-subtle'
-                          : row.preservesPurchasingPower
+                          : row.isPerpetual
                             ? 'text-emerald-500'
-                            : row.isPerpetual
-                              ? 'text-sky-500'
-                              : 'text-amber-500',
+                            : 'text-amber-500',
                       )}
                     >
                       {statusLabel}
@@ -1420,7 +1399,7 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
             </div>
 
             {/* Controle personalizado de saque */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-xl border border-app-border bg-app-surface-2/60 p-3.5 items-end">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-xl border border-app-border bg-app-surface-2/60 p-3.5 items-end">
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-[11.5px] font-medium text-app-text-muted">
@@ -1472,16 +1451,6 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                   />
                 )}
               </div>
-
-              <label className="flex items-center gap-2 text-[12px] text-app-text cursor-pointer py-2">
-                <input
-                  type="checkbox"
-                  checked={adjustWithdrawalInflation}
-                  onChange={(e) => setAdjustWithdrawalInflation(e.target.checked)}
-                  className="accent-cyan-600"
-                />
-                Corrigir o valor do saque pela inflação ({formatPercent(inflationPct, 1)} a.a.)
-              </label>
 
               <div className="rounded-xl border border-app-border bg-app-surface px-3 py-2 text-[12px] space-y-0.5">
                 <div className="flex justify-between gap-2">
@@ -1586,10 +1555,10 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                       </button>
                     </div>
                     <div className="text-[15px] font-bold tabular-nums text-emerald-500">
-                      {formatBRL(Number(s.results.netFutureValue ?? 0), false)}
+                      {formatBRL(Number(s.results.grossFutureValue ?? s.results.netFutureValue ?? 0), false)}
                     </div>
                     <div className="text-[11px] text-app-text-subtle tabular-nums">
-                      Real: {formatBRL(Number(s.results.realNetFutureValue ?? 0), false)} · {String(s.results.months ?? 0)}m
+                      Aportado: {formatBRL(Number(s.results.totalInvested ?? 0), false)} · {String(s.results.months ?? 0)}m
                     </div>
                   </div>
                 ))}
