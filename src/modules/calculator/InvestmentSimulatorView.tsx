@@ -999,17 +999,8 @@ export function InvestmentSimulatorView({ onSendToHp12c }: InvestmentSimulatorVi
                             : 'bg-amber-500 hover:bg-amber-400 text-slate-950',
                         )}
                       >
-                        {ruleMode === 'extra' ? (
-                          <>
-                            <Plus className="h-3.5 w-3.5" />
-                            Adicionar extra
-                          </>
-                        ) : (
-                          <>
-                            <PauseCircle className="h-3.5 w-3.5" />
-                            Pausar aporte
-                          </>
-                        )}
+                        <Save className="h-3.5 w-3.5" />
+                        Salvar
                       </button>
                     </div>
                   </form>

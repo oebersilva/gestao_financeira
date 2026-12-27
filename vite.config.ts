@@ -12,6 +12,7 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
+        id: '/',
         name: 'Personal Finance Intelligence',
         short_name: 'PFI CFO',
         description:
@@ -21,6 +22,7 @@ export default defineConfig({
         display: 'standalone',
         orientation: 'any',
         lang: 'pt-BR',
+        scope: '/',
         start_url: '/',
         icons: [
           {
@@ -32,7 +34,13 @@ export default defineConfig({
             src: '/pwa-512x512.png',
             sizes: '512x512',
             type: 'image/png',
-            purpose: 'any maskable',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
           },
           {
             src: '/icon.svg',

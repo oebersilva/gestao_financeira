@@ -23,6 +23,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/useAppStore';
+import { PwaInstallControl } from '@/components/pwa/PwaInstallControl';
 import { cn } from '@/utils/id';
 
 interface NavItem {
@@ -344,6 +345,8 @@ export function AppShell({ children }: AppShellProps) {
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
+            <PwaInstallControl variant="topbar" />
+
             <button
               type="button"
               onClick={() => openQuickTxModal({ defaultType: 'expense' })}
@@ -536,7 +539,8 @@ export function AppShell({ children }: AppShellProps) {
               ))}
             </nav>
 
-            <div className="border-t border-app-border p-3 pb-safe shrink-0">
+            <div className="border-t border-app-border p-3 pb-safe shrink-0 space-y-1.5">
+              <PwaInstallControl variant="drawer" onAction={() => setMobileMenuOpen(false)} />
               <NavLink
                 to="/configuracoes"
                 onClick={() => setMobileMenuOpen(false)}

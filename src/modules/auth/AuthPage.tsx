@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/useAppStore';
+import { PwaInstallControl } from '@/components/pwa/PwaInstallControl';
 import { cn } from '@/utils/id';
 
 type AuthPageTab = 'login' | 'signup' | 'recover';
@@ -245,6 +246,8 @@ export function AuthPage() {
           <FlaskConical className="h-4 w-4 text-amber-500" />
           Explorar modo demonstração sem conta
         </button>
+
+        <PwaInstallControl variant="auth" />
       </div>
     </div>
   );

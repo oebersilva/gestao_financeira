@@ -93,7 +93,11 @@
   background: rgba(100, 116, 139, 0.5);
 }
 
-/* Safe area support for mobile PWA bottom nav */
+/* Safe area support for mobile PWA notch / Dynamic Island and bottom nav */
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
